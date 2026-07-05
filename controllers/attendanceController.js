@@ -24,3 +24,13 @@ export const getMyCalendar = asyncHandler(async (req, res) => {
 
   res.status(200).json({ success: true, data });
 });
+
+export const getTodayStatus = asyncHandler(async (req, res) => {
+  const data = await attendanceService.getTodayPunchStatus(req.user);
+  res.status(200).json({ success: true, data });
+});
+
+export const punch = asyncHandler(async (req, res) => {
+  const data = await attendanceService.punch(req.user, req.body.action);
+  res.status(200).json({ success: true, data });
+});

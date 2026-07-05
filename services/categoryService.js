@@ -9,18 +9,6 @@ const BRANCH_POPULATE = { path: 'branch', select: 'name code' };
 
 const formatCategory = (doc) => doc.toPublicJSON();
 
-/** Optional location tag on category — does not restrict visibility. */
-const resolveCategoryBranch = (branchFromPayload) => {
-  if (
-    branchFromPayload === null ||
-    branchFromPayload === '' ||
-    branchFromPayload === 'global'
-  ) {
-    return null;
-  }
-  return branchFromPayload;
-};
-
 const ensureUniqueSlug = async (slug, excludeId = null) => {
   const filter = { slug };
   if (excludeId) filter._id = { $ne: excludeId };
@@ -53,12 +41,6 @@ export const getCategoryStats = async (actor, query = {}) => {
 
 const buildListFilter = (_actor, query = {}) => {
   const filter = {};
-
-  if (query.branch === 'global') {
-    filter.branch = null;
-  } else if (query.branch) {
-    filter.branch = query.branch;
-  }
 
   if (query.status) filter.status = query.status;
 
@@ -109,7 +91,6 @@ export const getCategoryById = async (id, _actor) => {
 };
 
 export const createCategory = async (payload, actor) => {
-  const branchId = resolveCategoryBranch(payload.branch);
   const slug = (payload.slug?.trim() || slugify(payload.name)).toLowerCase();
 
   if (!slug) {
@@ -124,7 +105,6 @@ export const createCategory = async (payload, actor) => {
     description: payload.description?.trim(),
     image: payload.image?.trim() || undefined,
     status: payload.status || CATEGORY_STATUS.ACTIVE,
-    branch: branchId,
     sortOrder: payload.sortOrder ?? 0,
     createdBy: actor._id,
   });
@@ -155,10 +135,6 @@ export const updateCategory = async (id, payload, actor) => {
 
   if (payload.status !== undefined) category.status = payload.status;
   if (payload.sortOrder !== undefined) category.sortOrder = payload.sortOrder;
-
-  if (payload.branch !== undefined) {
-    category.branch = resolveCategoryBranch(payload.branch);
-  }
 
   await category.save();
   await category.populate(BRANCH_POPULATE);

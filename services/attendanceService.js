@@ -1,6 +1,11 @@
 import User from '../models/User.js';
 import Attendance from '../models/Attendance.js';
-import { ROLES, ATTENDANCE_STATUS } from '../models/constants/enums.js';
+import {
+  ROLES,
+  ATTENDANCE_STATUS,
+  PUNCH_STATE,
+  PUNCH_ACTION,
+} from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 
 const startOfDay = (d = new Date()) => {
@@ -23,14 +28,92 @@ const toDateKey = (d) => {
   return `${y}-${m}-${day}`;
 };
 
-const toPublicRecord = (doc) => ({
-  id: doc._id.toString(),
-  date: toDateKey(doc.date),
-  checkInAt: doc.checkInAt || null,
-  checkOutAt: doc.checkOutAt || null,
-  workMinutes: doc.workMinutes ?? 0,
-  status: doc.status,
+const assertPunchEligible = (actor) => {
+  if (![ROLES.EMPLOYEE, ROLES.BRANCH_ADMIN].includes(actor.role)) {
+    throw new AppError('Attendance punch is only available for branch staff', 403);
+  }
+  if (!actor.branch) {
+    throw new AppError('No branch assigned to your account — contact admin', 403);
+  }
+};
+
+const computeBreakMinutes = (breaks = [], asOf = new Date()) =>
+  breaks.reduce((sum, entry) => {
+    if (!entry.startedAt) return sum;
+    const end = entry.endedAt || asOf;
+    return sum + Math.max(0, Math.round((end - new Date(entry.startedAt)) / 60000));
+  }, 0);
+
+const recalculateRecordMinutes = (plain, asOf = new Date()) => {
+  const breaks = plain.breaks || [];
+  const breakMinutes = computeBreakMinutes(breaks, asOf);
+  let workMinutes = 0;
+
+  if (plain.checkInAt) {
+    const end =
+      plain.checkOutAt ||
+      ([PUNCH_STATE.WORKING, PUNCH_STATE.ON_BREAK].includes(plain.punchState) ? asOf : null);
+    if (end) {
+      const gross = Math.max(0, new Date(end) - new Date(plain.checkInAt));
+      workMinutes = Math.max(0, Math.round((gross - breakMinutes * 60000) / 60000));
+    }
+  }
+
+  return { ...plain, breakMinutes, workMinutes };
+};
+
+const toPublicRecord = (doc, { live = false } = {}) => {
+  const plain = doc.toObject ? doc.toObject() : { ...doc };
+  const calculated = live ? recalculateRecordMinutes(plain) : plain;
+
+  const breaks = (calculated.breaks || []).map((b) => ({
+    startedAt: b.startedAt,
+    endedAt: b.endedAt || null,
+  }));
+
+  return {
+    id: calculated._id?.toString(),
+    date: toDateKey(calculated.date || new Date()),
+    checkInAt: calculated.checkInAt || null,
+    checkOutAt: calculated.checkOutAt || null,
+    workMinutes: calculated.workMinutes ?? 0,
+    breakMinutes: calculated.breakMinutes ?? 0,
+    status: calculated.status,
+    punchState: calculated.punchState || PUNCH_STATE.OUT,
+    breaks,
+  };
+};
+
+const emptyTodayStatus = () => ({
+  date: toDateKey(new Date()),
+  punchState: PUNCH_STATE.OUT,
+  checkInAt: null,
+  checkOutAt: null,
+  workMinutes: 0,
+  breakMinutes: 0,
+  breaks: [],
+  record: null,
 });
+
+const getOrCreateTodayRecord = async (user) => {
+  const date = startOfDay();
+  let record = await Attendance.findOne({ user: user._id, date });
+  if (!record) {
+    record = new Attendance({
+      user: user._id,
+      branch: user.branch,
+      date,
+      punchState: PUNCH_STATE.OUT,
+      status: ATTENDANCE_STATUS.ABSENT,
+    });
+  }
+  return record;
+};
+
+const closeOpenBreak = (record, now = new Date()) => {
+  const open = record.breaks?.find((b) => b.startedAt && !b.endedAt);
+  if (open) open.endedAt = now;
+};
 
 const assertCanViewUser = async (targetUserId, actor) => {
   const user = await User.findById(targetUserId).select('branch role');
@@ -55,68 +138,86 @@ const assertCanViewUser = async (targetUserId, actor) => {
   return user;
 };
 
-/**
- * Record panel login as daily check-in (first login of the day).
- */
-export const recordLogin = async (user) => {
-  if (!user?.branch) return null;
+export const getTodayPunchStatus = async (actor) => {
+  assertPunchEligible(actor);
 
-  const date = startOfDay();
+  const record = await Attendance.findOne({ user: actor._id, date: startOfDay() });
+  if (!record) return emptyTodayStatus();
+
+  const publicRecord = toPublicRecord(record, { live: true });
+  return {
+    ...publicRecord,
+    record: publicRecord,
+  };
+};
+
+export const punch = async (actor, action) => {
+  assertPunchEligible(actor);
+
   const now = new Date();
+  const record = await getOrCreateTodayRecord(actor);
+  const state = record.punchState || PUNCH_STATE.OUT;
 
-  let record = await Attendance.findOne({ user: user._id, date });
-
-  if (record) {
-    if (!record.checkInAt) {
-      record.checkInAt = now;
+  switch (action) {
+    case PUNCH_ACTION.PUNCH_IN: {
+      if (state === PUNCH_STATE.WORKING || state === PUNCH_STATE.ON_BREAK) {
+        throw new AppError('You are already punched in', 400);
+      }
+      if (state === PUNCH_STATE.DONE) {
+        throw new AppError('You have already punched out for today', 400);
+      }
+      record.checkInAt = record.checkInAt || now;
+      record.checkOutAt = null;
+      record.punchState = PUNCH_STATE.WORKING;
       record.status = ATTENDANCE_STATUS.PRESENT;
-      await record.save();
+      record.branch = actor.branch;
+      break;
     }
-    return record;
+    case PUNCH_ACTION.START_BREAK: {
+      if (state !== PUNCH_STATE.WORKING) {
+        throw new AppError('You must be punched in and working to start a break', 400);
+      }
+      record.breaks.push({ startedAt: now, endedAt: null });
+      record.punchState = PUNCH_STATE.ON_BREAK;
+      break;
+    }
+    case PUNCH_ACTION.END_BREAK: {
+      if (state !== PUNCH_STATE.ON_BREAK) {
+        throw new AppError('You are not currently on a break', 400);
+      }
+      closeOpenBreak(record, now);
+      record.punchState = PUNCH_STATE.WORKING;
+      break;
+    }
+    case PUNCH_ACTION.PUNCH_OUT: {
+      if (state === PUNCH_STATE.OUT || state === PUNCH_STATE.DONE) {
+        throw new AppError('You are not punched in', 400);
+      }
+      if (state === PUNCH_STATE.ON_BREAK) {
+        closeOpenBreak(record, now);
+      }
+      record.checkOutAt = now;
+      record.punchState = PUNCH_STATE.DONE;
+      record.status = ATTENDANCE_STATUS.PRESENT;
+      break;
+    }
+    default:
+      throw new AppError('Invalid punch action', 400);
   }
 
-  record = await Attendance.create({
-    user: user._id,
-    branch: user.branch,
-    date,
-    checkInAt: now,
-    status: ATTENDANCE_STATUS.PRESENT,
-  });
+  record.recalculateMinutes(now);
+  await record.save();
 
-  return record;
+  const publicRecord = toPublicRecord(record);
+  return {
+    action,
+    ...publicRecord,
+    record: publicRecord,
+  };
 };
 
 /**
- * Record panel logout as daily check-out (latest logout of the day).
- */
-export const recordLogout = async (userId) => {
-  const user = await User.findById(userId).select('branch');
-  if (!user?.branch) return null;
-
-  const date = startOfDay();
-  const now = new Date();
-
-  let record = await Attendance.findOne({ user: userId, date });
-
-  if (record) {
-    record.checkOutAt = now;
-    await record.save();
-    return record;
-  }
-
-  record = await Attendance.create({
-    user: userId,
-    branch: user.branch,
-    date,
-    checkOutAt: now,
-    status: ATTENDANCE_STATUS.PRESENT,
-  });
-
-  return record;
-};
-
-/**
- * Monthly attendance calendar for a user (login / logout times per day).
+ * Monthly attendance calendar for a user (punch times per day).
  */
 export const getUserAttendanceCalendar = async ({ userId, year, month, actor }) => {
   await assertCanViewUser(userId, actor);

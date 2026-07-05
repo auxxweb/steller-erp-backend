@@ -18,15 +18,16 @@ import { ROLES } from '../models/constants/enums.js';
 
 const router = Router();
 
-const inventoryRoles = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN);
+const categoryRead = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE);
+const categoryWrite = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN);
 
-router.use(protect, inventoryRoles);
+router.use(protect);
 
-router.get('/stats', getStats);
-router.get('/', validateQuery(validateCategoryQuery), list);
-router.get('/:id', getOne);
-router.post('/', validateBody(validateCreateCategory), create);
-router.patch('/:id', validateBody(validateUpdateCategory), update);
-router.delete('/:id', remove);
+router.get('/stats', categoryRead, getStats);
+router.get('/', categoryRead, validateQuery(validateCategoryQuery), list);
+router.get('/:id', categoryRead, getOne);
+router.post('/', categoryWrite, validateBody(validateCreateCategory), create);
+router.patch('/:id', categoryWrite, validateBody(validateUpdateCategory), update);
+router.delete('/:id', categoryWrite, remove);
 
 export default router;

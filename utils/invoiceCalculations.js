@@ -1,8 +1,10 @@
 /**
  * Recompute invoice totals from line items and adjustments.
+ * When subtotalOverride is set, it is used as the bill amount (manual edit).
  */
 export const recalculateInvoiceAmounts = ({
   lineItems = [],
+  subtotalOverride,
   discount = 0,
   lateFee = 0,
   damageFee = 0,
@@ -11,7 +13,11 @@ export const recalculateInvoiceAmounts = ({
   advanceAmount = 0,
   amountPaid = 0,
 }) => {
-  const subtotal = lineItems.reduce((sum, line) => sum + (Number(line.lineTotal) || 0), 0);
+  const lineSubtotal = lineItems.reduce((sum, line) => sum + (Number(line.lineTotal) || 0), 0);
+  const subtotal =
+    subtotalOverride !== undefined && subtotalOverride !== null
+      ? Math.max(0, Number(subtotalOverride) || 0)
+      : lineSubtotal;
   const discountNum = Math.max(0, Number(discount) || 0);
   const late = Math.max(0, Number(lateFee) || 0);
   const damage = Math.max(0, Number(damageFee) || 0);
@@ -37,3 +43,5 @@ export const recalculateInvoiceAmounts = ({
     gstRate: rate,
   };
 };
+
+export const hasRecordedPayments = (invoice) => (invoice.payments || []).length > 0;

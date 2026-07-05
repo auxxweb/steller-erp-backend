@@ -32,7 +32,7 @@ export const getWorkspaceSettings = async (actor) => {
     return result;
   }
 
-  if ([ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE, ROLES.DELIVERY_STAFF].includes(actor.role)) {
+  if ([ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE].includes(actor.role)) {
     if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
     const branch = await getMyBranch(actor);
     result.branch = branch.toPublicJSON();

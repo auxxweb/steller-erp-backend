@@ -7,7 +7,6 @@ import { hashToken, compareToken, validatePasswordStrength } from '../utils/pass
 import { generateSecureToken } from '../utils/token.js';
 import env from '../config/env.js';
 import * as tokenService from './tokenService.js';
-import * as attendanceService from './attendanceService.js';
 
 const formatUser = (user) => user.toSafeJSON();
 
@@ -54,9 +53,9 @@ const resolveRegisterRole = (requestedRole, creator) => {
   }
 
   if (creator.role === ROLES.BRANCH_ADMIN) {
-    const allowed = [ROLES.EMPLOYEE, ROLES.DELIVERY_STAFF];
+    const allowed = [ROLES.EMPLOYEE];
     if (requestedRole && !allowed.includes(requestedRole)) {
-      throw new AppError('Branch admin can only create employees or delivery staff', 403);
+      throw new AppError('Branch admin can only create employees', 403);
     }
     return requestedRole || ROLES.EMPLOYEE;
   }
@@ -88,7 +87,7 @@ export const registerUser = async (payload, creator = null) => {
   const role = resolveRegisterRole(payload.role, creator);
   const branch = resolveRegisterBranch(payload.branch, creator);
 
-  const requiresBranch = [ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE, ROLES.DELIVERY_STAFF];
+  const requiresBranch = [ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE];
   if (requiresBranch.includes(role) && !branch) {
     throw new AppError('Branch is required for this role', 400);
   }
@@ -163,12 +162,6 @@ export const loginUser = async ({ email, password }, meta = {}) => {
   user.lastLoginAt = new Date();
   await user.save({ validateBeforeSave: false });
 
-  try {
-    await attendanceService.recordLogin(user);
-  } catch {
-    // Attendance must not block authentication
-  }
-
   return buildAuthResponse(user, meta);
 };
 
@@ -191,12 +184,6 @@ export const refreshAccessToken = async (refreshTokenJwt, meta = {}) => {
  * Logout — revoke refresh token(s).
  */
 export const logoutUser = async (userId, refreshTokenJwt = null) => {
-  try {
-    await attendanceService.recordLogout(userId);
-  } catch {
-    // Attendance must not block logout
-  }
-
   if (refreshTokenJwt) {
     try {
       const { verifyRefreshToken } = await import('../utils/jwt.js');

@@ -20,6 +20,7 @@ const UNIT_POPULATE = [
 
 const formatUnit = (doc) => doc.toPublicJSON();
 
+/** Branch-scoped pages only (e.g. branch inventory list). Rentals use company-wide pool. */
 const assertBranchAccess = (actor, branchId) => {
   if (actor.role === ROLES.SUPER_ADMIN) return;
 

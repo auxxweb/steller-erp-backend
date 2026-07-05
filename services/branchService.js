@@ -1,6 +1,7 @@
 import Branch from '../models/Branch.js';
 import User from '../models/User.js';
 import Product from '../models/Product.js';
+import ProductUnit from '../models/ProductUnit.js';
 import Customer from '../models/Customer.js';
 import {
   BRANCH_STATUS,
@@ -11,6 +12,19 @@ import {
 import AppError from '../utils/AppError.js';
 import { applyDatePeriodFilter } from '../utils/datePeriodFilters.js';
 
+const SYSTEM_BRANCH_FILTER = { code: { $ne: COMMON_INVENTORY_BRANCH_CODE } };
+
+const assertNotSystemBranch = (branch) => {
+  if (branch.code === COMMON_INVENTORY_BRANCH_CODE) {
+    throw new AppError('System branch cannot be modified', 403);
+  }
+};
+
+const mergeSystemBranchExclude = (filter) => {
+  if (filter._id) return filter;
+  return { ...filter, ...SYSTEM_BRANCH_FILTER };
+};
+
 const MANAGER_POPULATE = { path: 'manager', select: 'name email role status' };
 
 const formatBranch = (doc) => doc.toPublicJSON();
@@ -18,9 +32,10 @@ const formatBranch = (doc) => doc.toPublicJSON();
 export const getBranchStats = async () => {
   const [statusCounts, total] = await Promise.all([
     Branch.aggregate([
+      { $match: SYSTEM_BRANCH_FILTER },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]),
-    Branch.countDocuments(),
+    Branch.countDocuments(SYSTEM_BRANCH_FILTER),
   ]);
 
   const byStatus = Object.values(BRANCH_STATUS).reduce((acc, status) => {
@@ -58,13 +73,15 @@ export const listBranches = async (query = {}, actor) => {
 
   applyDatePeriodFilter(filter, query, 'createdAt');
 
+  const listFilter = mergeSystemBranchExclude(filter);
+
   const sortField = query.sortBy || 'createdAt';
   const sortOrder = query.sortOrder === 'asc' ? 1 : -1;
   const sort = { [sortField]: sortOrder };
 
   const [branches, total] = await Promise.all([
-    Branch.find(filter).populate(MANAGER_POPULATE).sort(sort).skip(skip).limit(limit),
-    Branch.countDocuments(filter),
+    Branch.find(listFilter).populate(MANAGER_POPULATE).sort(sort).skip(skip).limit(limit),
+    Branch.countDocuments(listFilter),
   ]);
 
   return {
@@ -84,6 +101,8 @@ export const getBranchById = async (id, actor) => {
   if (!branch) {
     throw new AppError('Branch not found', 404);
   }
+
+  assertNotSystemBranch(branch);
 
   if (actor.role === ROLES.BRANCH_ADMIN && actor.branch?.toString() !== branch._id.toString()) {
     throw new AppError('You do not have access to this branch', 403);
@@ -106,7 +125,7 @@ export const getBranchDashboard = async (id, actor) => {
   const branchId = branch._id;
   const [staffCount, productCount, customerCount] = await Promise.all([
     User.countDocuments({ branch: branchId }),
-    Product.countDocuments({ branch: branchId }),
+    ProductUnit.countDocuments({ branch: branchId, status: { $ne: 'retired' } }),
     Customer.countDocuments({ branch: branchId }),
   ]);
 
@@ -149,6 +168,7 @@ export const createBranch = async (payload, actor) => {
 
 export const updateBranch = async (id, payload, actor) => {
   const branch = await getBranchById(id, actor);
+  assertNotSystemBranch(branch);
 
   if (payload.code) {
     const code = payload.code.trim().toUpperCase();
@@ -179,6 +199,7 @@ export const updateBranch = async (id, payload, actor) => {
 
 export const deleteBranch = async (id, actor) => {
   const branch = await getBranchById(id, actor);
+  assertNotSystemBranch(branch);
 
   const branchId = branch._id;
   const [users, products, customers] = await Promise.all([
@@ -256,7 +277,7 @@ export const ensureCommonInventoryBranch = async (createdBy = null) => {
   let branch = await Branch.findOne({ code: COMMON_INVENTORY_BRANCH_CODE });
   if (!branch) {
     branch = await Branch.create({
-      name: 'Common inventory',
+      name: 'Global catalog',
       code: COMMON_INVENTORY_BRANCH_CODE,
       status: BRANCH_STATUS.ACTIVE,
       createdBy,

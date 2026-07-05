@@ -8,6 +8,7 @@ import {
   USER_STATUS,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
+import { applyLeaveOverlapDateFilter } from '../utils/datePeriodFilters.js';
 import { createNotifications } from './notificationService.js';
 
 const startOfDay = (d) => {
@@ -198,8 +199,15 @@ export const listLeavesForApproval = async (actor, query = {}) => {
   assertLeaveApprover(actor);
 
   const filter = {};
-  if (query.status) filter.status = query.status;
-  else filter.status = LEAVE_STATUS.PENDING;
+  if (query.status === 'all') {
+    // no status filter
+  } else if (query.status) {
+    filter.status = query.status;
+  } else {
+    filter.status = LEAVE_STATUS.PENDING;
+  }
+
+  applyLeaveOverlapDateFilter(filter, query);
 
   if (actor.role === ROLES.BRANCH_ADMIN) {
     if (!actor.branch) throw new AppError('No branch assigned', 403);

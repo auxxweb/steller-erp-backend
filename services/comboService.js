@@ -1,19 +1,14 @@
 import Combo from '../models/Combo.js';
 import Product from '../models/Product.js';
-import Branch from '../models/Branch.js';
 import Rental from '../models/Rental.js';
-import { COMBO_STATUS, PRODUCT_STATUS, ROLES } from '../models/constants/enums.js';
+import { RENTAL_BLOCKING_STATUSES } from '../utils/rentalConstants.js';
+import { COMBO_STATUS, PRODUCT_STATUS } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 import { applyDatePeriodFilter } from '../utils/datePeriodFilters.js';
-import { computeComboPricing } from '../utils/comboPricing.js';
+import { computeComboPricing, aggregateComboPricingFromItems } from '../utils/comboPricing.js';
 import { validateComboAvailability } from '../utils/comboAvailability.js';
 import { computeDurationDays } from '../utils/rentalPricing.js';
-import {
-  buildComboBranchFilter,
-  canActorAccessComboBranch,
-  getCommonInventoryBranchId,
-} from '../utils/rentalInventoryHelpers.js';
-import { COMMON_INVENTORY_PAYLOAD_VALUE } from '../models/constants/enums.js';
+import { ensureCommonInventoryBranch } from './branchService.js';
 
 const COMBO_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -25,29 +20,13 @@ const COMBO_POPULATE = [
 
 const formatCombo = (doc) => doc.toPublicJSON();
 
-export const resolveBranchId = async (actor, branchFromPayload) => {
-  if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
-    if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
-    return actor.branch;
-  }
-  if (actor.role === ROLES.SUPER_ADMIN) {
-    if (!branchFromPayload) throw new AppError('branch is required', 400);
-    if (branchFromPayload === COMMON_INVENTORY_PAYLOAD_VALUE) {
-      const commonId = await getCommonInventoryBranchId();
-      if (!commonId) {
-        throw new AppError('Shared inventory branch (COMMON) is not configured', 500);
-      }
-      return commonId;
-    }
-    return branchFromPayload;
-  }
-  throw new AppError('You do not have permission for this action', 403);
+const resolveGlobalBranchId = async (actor) => {
+  const branch = await ensureCommonInventoryBranch(actor._id);
+  return branch._id;
 };
 
-const buildComboFilter = async (actor, query = {}) => {
-  const filter = {
-    ...(await buildComboBranchFilter(actor, query)),
-  };
+const buildComboFilter = async (_actor, query = {}) => {
+  const filter = {};
 
   if (query.status) filter.status = query.status;
 
@@ -116,16 +95,9 @@ export const listCombos = async (query, actor) => {
   };
 };
 
-export const getComboById = async (id, actor) => {
+export const getComboById = async (id, _actor) => {
   const combo = await Combo.findById(id).populate(COMBO_POPULATE);
   if (!combo) throw new AppError('Combo not found', 404);
-
-  const branchId = combo.branch?._id?.toString() || combo.branch?.toString();
-  const allowed = await canActorAccessComboBranch(branchId, actor);
-  if (!allowed) {
-    throw new AppError('You do not have access to this combo', 403);
-  }
-
   return combo;
 };
 
@@ -167,14 +139,13 @@ export const checkComboAvailability = async (id, actor, query = {}) => {
   return { combo: formatCombo(combo), availability };
 };
 
-export const previewCombo = async (payload, actor) => {
-  await resolveBranchId(actor, payload.branch);
-  const products = await Product.find({ _id: { $in: payload.items.map((i) => i.product) } });
+export const previewCombo = async (payload, _actor) => {
+  const normalized = normalizeComboPayload(payload);
+  const products = await Product.find({ _id: { $in: normalized.items.map((i) => i.product) } });
 
   const comboLike = {
-    items: payload.items,
-    pricingRule: payload.pricingRule,
-    pricing: payload.pricing || {},
+    items: normalized.items,
+    pricing: normalized.pricing || {},
   };
 
   let durationDays = Number(payload.durationDays) || 1;
@@ -202,27 +173,41 @@ export const previewCombo = async (payload, actor) => {
   return { pricing, availability };
 };
 
+const mapComboItemPayload = (item) => ({
+  product: item.product,
+  quantity: item.quantity || 1,
+  pricing: item.pricing || {},
+});
+
+const normalizeComboPayload = (payload) => {
+  if (!payload.items?.length) return payload;
+  const items = payload.items.map(mapComboItemPayload);
+  return {
+    ...payload,
+    items,
+    pricing: aggregateComboPricingFromItems(items),
+  };
+};
+
 export const createCombo = async (payload, actor) => {
-  const branchId = await resolveBranchId(actor, payload.branch);
-  const branch = await Branch.findById(branchId);
-  if (!branch) throw new AppError('Branch not found', 404);
+  const normalized = normalizeComboPayload(payload);
+  const branchId = await resolveGlobalBranchId(actor);
 
-  await assertComboItemsValid(payload.items, branchId);
+  await assertComboItemsValid(normalized.items, branchId);
 
-  const code = payload.code?.trim().toUpperCase();
-  const duplicate = await Combo.findOne({ branch: branchId, code });
-  if (duplicate) throw new AppError('Combo code already exists at this branch', 409);
+  const code = normalized.code?.trim().toUpperCase();
+  const duplicate = await Combo.findOne({ code, branch: branchId });
+  if (duplicate) throw new AppError('Combo code already exists', 409);
 
   const combo = await Combo.create({
-    name: payload.name.trim(),
+    name: normalized.name.trim(),
     code,
     branch: branchId,
-    description: payload.description?.trim(),
-    items: payload.items.map((i) => ({ product: i.product, quantity: i.quantity || 1 })),
-    pricingRule: payload.pricingRule,
-    pricing: payload.pricing || {},
-    status: payload.status || COMBO_STATUS.ACTIVE,
-    image: payload.image?.trim(),
+    description: normalized.description?.trim(),
+    items: normalized.items,
+    pricing: normalized.pricing || {},
+    status: normalized.status || COMBO_STATUS.ACTIVE,
+    image: normalized.image?.trim(),
     createdBy: actor._id,
   });
 
@@ -233,28 +218,28 @@ export const createCombo = async (payload, actor) => {
 export const updateCombo = async (id, payload, actor) => {
   const combo = await getComboById(id, actor);
   const branchId = combo.branch?._id || combo.branch;
+  const normalized = payload.items ? normalizeComboPayload(payload) : payload;
 
-  if (payload.items) {
-    await assertComboItemsValid(payload.items, branchId);
-    combo.items = payload.items.map((i) => ({
-      product: i.product,
-      quantity: i.quantity || 1,
-    }));
+  if (normalized.items) {
+    await assertComboItemsValid(normalized.items, branchId);
+    combo.items = normalized.items;
+    combo.pricing = normalized.pricing || aggregateComboPricingFromItems(normalized.items);
   }
 
-  if (payload.code) {
-    const code = payload.code.trim().toUpperCase();
-    const dup = await Combo.findOne({ branch: branchId, code, _id: { $ne: combo._id } });
+  if (normalized.code) {
+    const code = normalized.code.trim().toUpperCase();
+    const dup = await Combo.findOne({ code, _id: { $ne: combo._id } });
     if (dup) throw new AppError('Combo code already in use', 409);
     combo.code = code;
   }
 
-  if (payload.name !== undefined) combo.name = payload.name.trim();
-  if (payload.description !== undefined) combo.description = payload.description?.trim();
-  if (payload.pricingRule !== undefined) combo.pricingRule = payload.pricingRule;
-  if (payload.pricing !== undefined) combo.pricing = { ...combo.pricing, ...payload.pricing };
-  if (payload.status !== undefined) combo.status = payload.status;
-  if (payload.image !== undefined) combo.image = payload.image?.trim();
+  if (normalized.name !== undefined) combo.name = normalized.name.trim();
+  if (normalized.description !== undefined) combo.description = normalized.description?.trim();
+  if (normalized.pricing !== undefined && !normalized.items) {
+    combo.pricing = { ...combo.pricing, ...normalized.pricing };
+  }
+  if (normalized.status !== undefined) combo.status = normalized.status;
+  if (normalized.image !== undefined) combo.image = normalized.image?.trim();
   combo.updatedBy = actor._id;
 
   await combo.save();
@@ -267,7 +252,7 @@ export const deleteCombo = async (id, actor) => {
 
   const activeRentals = await Rental.countDocuments({
     combo: combo._id,
-    status: { $in: ['reserved', 'picked_up', 'active', 'overdue', 'maintenance'] },
+    status: { $in: RENTAL_BLOCKING_STATUSES },
   });
 
   if (activeRentals > 0) {
@@ -318,10 +303,10 @@ export const buildComboRentalLines = async ({
     combo: combo._id,
     rateType,
     unitRate:
-      line.quantity > 0 && durationDays > 0
-        ? line.lineSubtotal / (line.quantity * (pricing.rateType === 'daily' ? durationDays : 1))
+      line.quantity > 0 && pricing.durationMultiplier > 0
+        ? line.lineSubtotal / (line.quantity * pricing.durationMultiplier)
         : line.unitRate,
-    lineDiscount: line.lineDiscount,
+    lineDiscount: 0,
     pricingSource: null,
   }));
 };

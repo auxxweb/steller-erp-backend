@@ -1,4 +1,5 @@
 import express from 'express';
+import compression from 'compression';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import cors from 'cors';
@@ -12,6 +13,7 @@ const app = express();
 
 // Security & logging
 app.use(helmet());
+app.use(compression({ threshold: 1024 }));
 app.use(morgan(env.nodeEnv === 'production' ? 'combined' : 'dev'));
 app.use(cors(corsOptions));
 

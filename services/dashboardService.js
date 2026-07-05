@@ -1,12 +1,11 @@
 import Rental from '../models/Rental.js';
 import RentalTimeline from '../models/RentalTimeline.js';
 import Invoice from '../models/Invoice.js';
-import Transfer from '../models/Transfer.js';
 import Customer from '../models/Customer.js';
 import Product from '../models/Product.js';
 import Branch from '../models/Branch.js';
 import User from '../models/User.js';
-import { RENTAL_STATUS, ROLES, TRANSFER_STATUS, USER_STATUS } from '../models/constants/enums.js';
+import { RENTAL_STATUS, ROLES, USER_STATUS, COMMON_INVENTORY_BRANCH_CODE } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 import { getMyBranch } from './branchService.js';
 import { applyEmployeeRentalScope } from '../utils/employeeScope.js';
@@ -20,26 +19,14 @@ const addDays = (d, n) => {
 };
 
 const branchFilter = (actor) => {
-  if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE || actor.role === ROLES.DELIVERY_STAFF) {
+  if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
     return actor.branch ? { branch: actor.branch } : null;
   }
   return {};
 };
 
-const transferBranchFilter = (actor) => {
-  if (actor.role === ROLES.SUPER_ADMIN) return {};
-  if (!actor.branch) return null;
-  return { $or: [{ fromBranch: actor.branch }, { toBranch: actor.branch }] };
-};
-
 const assertBranch = (actor) => {
   const f = branchFilter(actor);
-  if (f === null) throw new AppError('No branch assigned to your account', 403);
-  return f;
-};
-
-const assertTransferBranch = (actor) => {
-  const f = transferBranchFilter(actor);
   if (f === null) throw new AppError('No branch assigned to your account', 403);
   return f;
 };
@@ -102,14 +89,7 @@ const groupByStatus = async (Model, match) => {
   }, {});
 };
 
-const recentActivity = async ({
-  rentalMatch,
-  invoiceMatch,
-  transferMatch,
-  includeSales,
-  includeTransfers = true,
-  limit = 12,
-}) => {
+const recentActivity = async ({ rentalMatch, invoiceMatch, includeSales, limit = 12 }) => {
   const queries = [
     Rental.find(rentalMatch)
       .select('rentalNumber status createdAt customer')
@@ -118,16 +98,6 @@ const recentActivity = async ({
       .limit(limit)
       .lean(),
   ];
-
-  if (includeTransfers && transferMatch) {
-    queries.push(
-      Transfer.find(transferMatch)
-        .select('transferNumber status createdAt fromBranch toBranch')
-        .sort({ createdAt: -1 })
-        .limit(limit)
-        .lean(),
-    );
-  }
 
   if (includeSales && invoiceMatch) {
     queries.push(
@@ -140,16 +110,8 @@ const recentActivity = async ({
   }
 
   const results = await Promise.all(queries);
-  let rentals = results[0];
-  let transfers = [];
-  let invoices = [];
-  let idx = 1;
-  if (includeTransfers && transferMatch) {
-    transfers = results[idx++];
-  }
-  if (includeSales && invoiceMatch) {
-    invoices = results[idx] || [];
-  }
+  const rentals = results[0];
+  const invoices = includeSales && invoiceMatch ? results[1] || [] : [];
 
   const items = [
     ...rentals.map((r) => ({
@@ -159,14 +121,6 @@ const recentActivity = async ({
       subtitle: `${r.customer?.name || 'Customer'} · ${r.status.replace(/_/g, ' ')}`,
       at: r.createdAt,
       entityId: r._id.toString(),
-    })),
-    ...transfers.map((t) => ({
-      id: `transfer-${t._id}`,
-      type: 'transfer',
-      title: t.transferNumber,
-      subtitle: t.status.replace(/_/g, ' '),
-      at: t.createdAt,
-      entityId: t._id.toString(),
     })),
     ...invoices.map((inv) => ({
       id: `invoice-${inv._id}`,
@@ -195,10 +149,6 @@ const invoiceStatusLabels = {
   cancelled: 'Cancelled',
 };
 
-const transferStatusLabels = Object.fromEntries(
-  Object.values(TRANSFER_STATUS).map((s) => [s, s.replace(/_/g, ' ')]),
-);
-
 const monthStart = startOfDay(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
 
 const buildRentalCharts = async (match) => {
@@ -219,11 +169,6 @@ const buildSalesCharts = async (match) => {
   };
 };
 
-const buildTransferCharts = async (match) => {
-  const byStatus = await groupByStatus(Transfer, match);
-  return { transferStatus: statusPie(byStatus, transferStatusLabels) };
-};
-
 export const getDashboard = async (actor) => {
   switch (actor.role) {
     case ROLES.SUPER_ADMIN:
@@ -232,8 +177,6 @@ export const getDashboard = async (actor) => {
       return getBranchAdminDashboard(actor);
     case ROLES.EMPLOYEE:
       return getEmployeeDashboard(actor);
-    case ROLES.DELIVERY_STAFF:
-      return getDeliveryDashboard(actor);
     default:
       throw new AppError('Dashboard not available for this role', 403);
   }
@@ -242,22 +185,23 @@ export const getDashboard = async (actor) => {
 async function getSuperAdminDashboard(actor) {
   const rentalMatch = {};
   const invoiceMatch = {};
-  const transferMatch = transferBranchFilter(actor);
 
   const [
     branchCount,
     userCount,
     customerCount,
     productCount,
+    rentalsTotal,
     rentalsThisMonth,
     salesThisMonth,
-    transferPending,
     chartsRental,
     chartsSales,
-    chartsTransfer,
     activity,
   ] = await Promise.all([
-    Branch.countDocuments({ status: 'active' }),
+    Branch.countDocuments({
+      status: 'active',
+      code: { $ne: COMMON_INVENTORY_BRANCH_CODE },
+    }),
     User.countDocuments({ status: { $ne: USER_STATUS.INACTIVE } }),
     Customer.countDocuments(),
     Product.countDocuments(),
@@ -267,11 +211,9 @@ async function getSuperAdminDashboard(actor) {
       { $match: { issueDate: { $gte: monthStart } } },
       { $group: { _id: null, total: { $sum: { $ifNull: ['$amounts.total', 0] } } } },
     ]),
-    Transfer.countDocuments({ status: TRANSFER_STATUS.PENDING }),
     buildRentalCharts(rentalMatch),
     buildSalesCharts(invoiceMatch),
-    buildTransferCharts(transferMatch),
-    recentActivity({ rentalMatch, invoiceMatch, transferMatch, includeSales: true }),
+    recentActivity({ rentalMatch, invoiceMatch, includeSales: true }),
   ]);
 
   const activeRentals = await Rental.countDocuments({
@@ -289,14 +231,13 @@ async function getSuperAdminDashboard(actor) {
       { id: 'salesMonth', label: 'Sales this month', value: salesThisMonth[0]?.total || 0, format: 'currency' },
       { id: 'customers', label: 'Customers', value: customerCount, format: 'number' },
     ],
-    charts: { ...chartsRental, ...chartsSales, ...chartsTransfer },
+    charts: { ...chartsRental, ...chartsSales },
     activity,
   };
 }
 
 async function getBranchAdminDashboard(actor) {
   const match = assertBranch(actor);
-  const transferMatch = assertTransferBranch(actor);
   const branch = await getMyBranch(actor);
 
   const [
@@ -306,10 +247,8 @@ async function getBranchAdminDashboard(actor) {
     activeRentals,
     rentalsThisMonth,
     salesThisMonth,
-    transferPending,
     chartsRental,
     chartsSales,
-    chartsTransfer,
     activity,
   ] = await Promise.all([
     User.countDocuments({ branch: match.branch, status: { $ne: USER_STATUS.INACTIVE } }),
@@ -324,11 +263,9 @@ async function getBranchAdminDashboard(actor) {
       { $match: { ...match, issueDate: { $gte: monthStart } } },
       { $group: { _id: null, total: { $sum: { $ifNull: ['$amounts.total', 0] } } } },
     ]),
-    Transfer.countDocuments({ ...transferMatch, status: TRANSFER_STATUS.PENDING }),
     buildRentalCharts(match),
     buildSalesCharts(match),
-    buildTransferCharts(transferMatch),
-    recentActivity({ rentalMatch: match, invoiceMatch: match, transferMatch, includeSales: true }),
+    recentActivity({ rentalMatch: match, invoiceMatch: match, includeSales: true }),
   ]);
 
   return {
@@ -341,9 +278,9 @@ async function getBranchAdminDashboard(actor) {
       { id: 'salesMonth', label: 'Sales this month', value: salesThisMonth[0]?.total || 0, format: 'currency' },
       { id: 'customers', label: 'Customers', value: customerCount, format: 'number' },
       { id: 'products', label: 'Products', value: productCount, format: 'number' },
-      { id: 'transfers', label: 'Pending transfers', value: transferPending, format: 'number' },
+      { id: 'staff', label: 'Team members', value: staffCount, format: 'number' },
     ],
-    charts: { ...chartsRental, ...chartsSales, ...chartsTransfer },
+    charts: { ...chartsRental, ...chartsSales },
     activity,
   };
 }
@@ -351,7 +288,7 @@ async function getBranchAdminDashboard(actor) {
 async function getEmployeeDashboard(actor) {
   const match = assertBranch(actor);
   const rentalMatch = await applyEmployeeRentalScope({ ...match }, actor);
-  const invoiceMatch = { ...match, createdBy: actor._id };
+  const invoiceMatch = { ...match };
 
   const activeStatuses = {
     status: {
@@ -386,7 +323,6 @@ async function getEmployeeDashboard(actor) {
       rentalMatch,
       invoiceMatch,
       includeSales: true,
-      includeTransfers: false,
       limit: 12,
     }),
   ]);
@@ -395,51 +331,12 @@ async function getEmployeeDashboard(actor) {
     role: actor.role,
     features: { sales: false, invoices: true, reports: false, branches: false },
     kpis: [
-      { id: 'activeRentals', label: 'My active jobs', value: activeRentals, format: 'number' },
-      { id: 'jobsMonth', label: 'Jobs this month', value: jobsThisMonth, format: 'number' },
-      { id: 'invoices', label: 'Invoices generated', value: invoicesGenerated, format: 'number' },
+      { id: 'activeRentals', label: 'Active rentals', value: activeRentals, format: 'number' },
+      { id: 'jobsMonth', label: 'Bookings this month', value: jobsThisMonth, format: 'number' },
+      { id: 'invoices', label: 'Branch bills', value: invoicesGenerated, format: 'number' },
       { id: 'returns', label: 'Returns / pickups handled', value: returnsMarked, format: 'number' },
     ],
     charts: chartsRental,
-    activity,
-  };
-}
-
-async function getDeliveryDashboard(actor) {
-  const match = assertBranch(actor);
-  const transferMatch = assertTransferBranch(actor);
-
-  const [pickupQueue, returnQueue, inTransit, chartsRental, chartsTransfer, activity] = await Promise.all([
-    Rental.countDocuments({
-      ...match,
-      status: { $in: [RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED] },
-    }),
-    Rental.countDocuments({
-      ...match,
-      status: { $in: [RENTAL_STATUS.PICKED_UP, RENTAL_STATUS.ACTIVE, RENTAL_STATUS.OVERDUE, RENTAL_STATUS.PARTIALLY_RETURNED] },
-    }),
-    Transfer.countDocuments({
-      ...transferMatch,
-      status: { $in: [TRANSFER_STATUS.APPROVED, TRANSFER_STATUS.IN_TRANSIT] },
-    }),
-    buildRentalCharts(match),
-    buildTransferCharts(transferMatch),
-    recentActivity({
-      rentalMatch: match,
-      transferMatch,
-      includeSales: false,
-    }),
-  ]);
-
-  return {
-    role: actor.role,
-    features: { sales: false, reports: false, branches: false },
-    kpis: [
-      { id: 'pickups', label: 'Ready for pickup', value: pickupQueue, format: 'number' },
-      { id: 'returns', label: 'Out / due return', value: returnQueue, format: 'number' },
-      { id: 'inTransit', label: 'Transfers in transit', value: inTransit, format: 'number' },
-    ],
-    charts: { ...chartsRental, ...chartsTransfer },
     activity,
   };
 }

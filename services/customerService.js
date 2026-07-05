@@ -1,13 +1,17 @@
 import Customer from '../models/Customer.js';
 import Guarantor from '../models/Guarantor.js';
 import Rental from '../models/Rental.js';
-import Branch from '../models/Branch.js';
+import Invoice from '../models/Invoice.js';
+import { INVOICE_STATUS } from '../models/constants/enums.js';
+import { mapInvoiceAmountsToRental } from '../utils/invoiceRentalSync.js';
+import { RENTAL_BLOCKING_STATUSES } from '../utils/rentalConstants.js';
 import {
   CUSTOMER_STATUS,
   CUSTOMER_TYPE,
   ROLES,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
+import { syncCustomerOutstandingBalance } from '../utils/customerBalance.js';
 import { applyDatePeriodFilter } from '../utils/datePeriodFilters.js';
 import { computeRiskScore } from '../utils/riskScore.js';
 import { uploadCustomerDocuments } from './uploadService.js';
@@ -106,6 +110,7 @@ const buildCustomerFilter = (actor, query = {}) => {
   const filter = {};
 
   if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
+    if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
     filter.branch = actor.branch;
   } else if (query.branch) {
     filter.branch = query.branch;
@@ -241,28 +246,24 @@ export const listCustomers = async (query, actor) => {
   };
 };
 
-export const getCustomerById = async (id, actor, { lean = false } = {}) => {
+export const getCustomerById = async (id, _actor, { lean = false, syncBalance = false } = {}) => {
+  let outstanding;
+  if (syncBalance) {
+    outstanding = await syncCustomerOutstandingBalance(id);
+  }
   const q = Customer.findById(id).populate(CUSTOMER_POPULATE);
   const customer = lean ? await q.lean() : await q;
 
   if (!customer) throw new AppError('Customer not found', 404);
 
-  const branchId = customer.branch?._id?.toString() || customer.branch?.toString();
-  if (
-    (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) &&
-    branchId !== actor.branch?.toString()
-  ) {
-    throw new AppError('You do not have access to this customer', 403);
+  if (syncBalance && outstanding !== undefined) {
+    customer.outstandingBalance = outstanding;
   }
 
   return customer;
 };
 
 export const createCustomer = async (payload, actor) => {
-  const branchId = resolveBranchId(actor, payload.branch);
-  const branch = await Branch.findById(branchId);
-  if (!branch) throw new AppError('Branch not found', 404);
-
   const customerType = payload.customerType || CUSTOMER_TYPE.INDIVIDUAL;
   if (customerType === CUSTOMER_TYPE.BUSINESS && !payload.company?.trim()) {
     throw new AppError('Company name is required for business customers', 400);
@@ -276,6 +277,7 @@ export const createCustomer = async (payload, actor) => {
 
   const phoneNorm = normalizePhone(payload.phone);
   const emailNorm = normalizeEmail(payload.email);
+  const branchId = resolveBranchId(actor, payload.branch);
 
   let customer;
   try {
@@ -393,9 +395,7 @@ export const deleteCustomer = async (id, actor) => {
   const customer = await getCustomerById(id, actor);
   const activeRentals = await Rental.countDocuments({
     customer: customer._id,
-    status: {
-      $in: ['reserved', 'picked_up', 'active', 'overdue', 'maintenance'],
-    },
+    status: { $in: RENTAL_BLOCKING_STATUSES },
   });
 
   if (activeRentals > 0) {
@@ -478,8 +478,27 @@ export const getCustomerRentals = async (id, actor, query = {}) => {
     Rental.countDocuments(filter),
   ]);
 
+  const rentalIds = rentals.map((r) => r._id);
+  const invoices = rentalIds.length
+    ? await Invoice.find({
+        rental: { $in: rentalIds },
+        status: { $nin: [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED] },
+      })
+        .select('rental amounts')
+        .lean()
+    : [];
+  const invoiceByRental = new Map(
+    invoices.map((inv) => [inv.rental.toString(), inv.amounts]),
+  );
+
+  const rentalsWithAmounts = rentals.map((r) => {
+    const invAmounts = invoiceByRental.get(r._id.toString());
+    if (!invAmounts) return r;
+    return { ...r, amounts: mapInvoiceAmountsToRental(invAmounts) };
+  });
+
   return {
-    rentals,
+    rentals: rentalsWithAmounts,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   };
 };

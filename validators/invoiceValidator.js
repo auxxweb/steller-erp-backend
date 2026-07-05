@@ -4,6 +4,22 @@ import { validateListQueryPeriod } from './listQueryValidator.js';
 const isValidObjectId = (value) =>
   typeof value === 'string' && /^[a-fA-F0-9]{24}$/.test(value);
 
+export const validateRecordInvoicePayment = (body) => {
+  const errors = [];
+  const amount = Number(body.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    errors.push('Payment amount must be greater than zero');
+  }
+  if (body.method && !Object.values(INVOICE_PAYMENT_TYPE).includes(body.method)) {
+    errors.push('Invalid payment method');
+  }
+  if (body.paidAt !== undefined && body.paidAt !== null && body.paidAt !== '') {
+    const d = new Date(body.paidAt);
+    if (Number.isNaN(d.getTime())) errors.push('Invalid payment date');
+  }
+  return errors;
+};
+
 export const validateUpdateInvoice = (body) => {
   const errors = [];
 

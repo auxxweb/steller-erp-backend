@@ -71,3 +71,19 @@ export const applyDatePeriodFilter = (filter, query, dateField = 'createdAt') =>
   if (range) filter[dateField] = range;
   return filter;
 };
+
+/**
+ * Filter leave records that overlap a date period (by startDate / endDate).
+ */
+export const applyLeaveOverlapDateFilter = (filter, query = {}) => {
+  const range = resolveDatePeriodRange(query);
+  if (!range) return filter;
+
+  if (range.$gte) {
+    filter.endDate = { ...(filter.endDate || {}), $gte: range.$gte };
+  }
+  if (range.$lt) {
+    filter.startDate = { ...(filter.startDate || {}), $lt: range.$lt };
+  }
+  return filter;
+};

@@ -6,11 +6,11 @@ import { assertCustomerCanBook } from '../riskEngineService.js';
 import { validateBookingPayment } from '../paymentService.js';
 import * as invoiceService from '../invoiceService.js';
 import { checkBookingAvailability } from '../inventoryAvailabilityService.js';
-import { buildBookingLines } from '../rentalService.js';
+import { buildBookingLines, resolveRentalSchedule } from '../rentalService.js';
 import { RENTAL_STATUS } from '../../models/constants/enums.js';
 import { assertRentalTransition } from '../../utils/rentalConstants.js';
 import AppError from '../../utils/AppError.js';
-import Customer from '../../models/Customer.js';
+import { assertAdvancePaymentForBooking } from '../../utils/advancePayment.js';
 import Rental from '../../models/Rental.js';
 
 const branchIdOf = (rental) => rental.branch?._id || rental.branch;
@@ -72,9 +72,36 @@ export const workflowCreateRental = async (payload, actor, auditMeta = {}) => {
     allowOverride: Boolean(payload.riskOverride),
   });
 
-  const customer = await Customer.findById(payload.customer);
-  const depositRequired = Number(payload.deposit ?? payload.depositRequired ?? 0);
-  const advancePaid = Number(payload.advancePaid ?? payload.amountPaid ?? 0);
+  const branchId = rentalService.resolveBranchId(actor, payload.branch);
+  const { startAt, endAt } = resolveRentalSchedule(payload);
+
+  const lines = await buildBookingLines({
+    branchId,
+    comboId: payload.combo,
+    items: payload.items || [],
+    comboUnits: payload.comboUnits || [],
+    scheduledStartAt: startAt,
+    scheduledEndAt: endAt,
+    rateType: payload.rateType || 'daily',
+  });
+
+  try {
+    await assertAdvancePaymentForBooking({
+      payload: {
+        ...payload,
+        scheduledStartAt: startAt,
+        scheduledEndAt: endAt,
+      },
+      lines,
+      skipAdvancePayment: Boolean(payload.skipAdvancePayment),
+    });
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(err.message, 400);
+  }
+
+  const depositRequired = Number(payload.depositRequired ?? 0);
+  const advancePaid = Number(payload.advancePaid ?? payload.deposit ?? payload.amountPaid ?? 0);
   const rentalCount = await Rental.countDocuments({ customer: payload.customer });
 
   await validateBookingPayment({

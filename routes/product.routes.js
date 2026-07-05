@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import {
   inventoryStats,
-  branchInventory,
   list,
   getOne,
   getAvailability,
@@ -47,7 +46,6 @@ const inventoryWrite = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN);
 router.use(protect);
 
 router.get('/inventory/stats', inventoryRead, inventoryStats);
-router.get('/inventory/branch', inventoryRead, branchInventory);
 
 router.get('/units/lookup', inventoryRead, lookupUnit);
 router.get('/units/:unitId', inventoryRead, getUnit);

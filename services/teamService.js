@@ -2,7 +2,6 @@ import User from '../models/User.js';
 import Shift from '../models/Shift.js';
 import Rental from '../models/Rental.js';
 import Customer from '../models/Customer.js';
-import Transfer from '../models/Transfer.js';
 import Invoice from '../models/Invoice.js';
 import RentalTimeline from '../models/RentalTimeline.js';
 import AuditLog from '../models/AuditLog.js';
@@ -10,7 +9,7 @@ import { ROLES, USER_STATUS } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 import { applyDatePeriodFilter } from '../utils/datePeriodFilters.js';
 
-const TEAM_ROLES = [ROLES.EMPLOYEE, ROLES.DELIVERY_STAFF, ROLES.BRANCH_ADMIN];
+const TEAM_ROLES = [ROLES.EMPLOYEE, ROLES.BRANCH_ADMIN];
 
 const POSITION_LABELS = {
   branch_manager: 'Branch manager',
@@ -137,15 +136,6 @@ const toActivityFromCustomer = (customer) => ({
   at: customer.createdAt,
 });
 
-const toActivityFromTransfer = (transfer) => ({
-  id: `transfer-${transfer._id}`,
-  type: 'transfer',
-  title: transfer.transferNumber,
-  subtitle: transfer.status,
-  entityId: transfer._id.toString(),
-  at: transfer.createdAt,
-});
-
 const toActivityFromInvoice = (invoice) => ({
   id: `invoice-${invoice._id}`,
   type: 'invoice',
@@ -174,10 +164,8 @@ async function loadStatsForUsers(userIds, branchId) {
   const [
     rentals,
     customers,
-    transfers,
     timelines,
     invoices,
-    audits,
   ] = await Promise.all([
     Rental.aggregate([
       { $match: { branch: oidBranch, createdBy: { $in: userIds } } },
@@ -187,15 +175,6 @@ async function loadStatsForUsers(userIds, branchId) {
       { $match: { branch: oidBranch, createdBy: { $in: userIds } } },
       { $group: { _id: '$createdBy', count: { $sum: 1 } } },
     ]),
-    Transfer.aggregate([
-      {
-        $match: {
-          requestedBy: { $in: userIds },
-          $or: [{ fromBranch: oidBranch }, { toBranch: oidBranch }],
-        },
-      },
-      { $group: { _id: '$requestedBy', count: { $sum: 1 } } },
-    ]),
     RentalTimeline.aggregate([
       { $match: { branch: oidBranch, performedBy: { $in: userIds } } },
       { $group: { _id: '$performedBy', count: { $sum: 1 } } },
@@ -204,19 +183,13 @@ async function loadStatsForUsers(userIds, branchId) {
       { $match: { branch: oidBranch, createdBy: { $in: userIds } } },
       { $group: { _id: '$createdBy', count: { $sum: 1 } } },
     ]),
-    AuditLog.aggregate([
-      { $match: { branch: oidBranch, user: { $in: userIds } } },
-      { $group: { _id: '$user', count: { $sum: 1 } } },
-    ]),
   ]);
 
   return {
     rentals: mapCountRows(rentals),
     customers: mapCountRows(customers),
-    transfers: mapCountRows(transfers),
     timelines: mapCountRows(timelines),
     invoices: mapCountRows(invoices),
-    audits: mapCountRows(audits),
   };
 }
 
@@ -302,10 +275,8 @@ export const listBranchTeam = async (actor, query = {}) => {
       stats: {
         rentalsCreated: stats.rentals[id] || 0,
         customersOnboarded: stats.customers[id] || 0,
-        transfersRequested: stats.transfers[id] || 0,
         rentalActions: stats.timelines[id] || 0,
         invoicesCreated: stats.invoices[id] || 0,
-        auditEvents: stats.audits[id] || 0,
       },
       recentActivity: activityByUser[id] || [],
     };
@@ -355,10 +326,8 @@ export const getBranchTeamMember = async (actor, userId) => {
       stats: {
         rentalsCreated: stats.rentals[id] || 0,
         customersOnboarded: stats.customers[id] || 0,
-        transfersRequested: stats.transfers[id] || 0,
         rentalActions: stats.timelines[id] || 0,
         invoicesCreated: stats.invoices[id] || 0,
-        auditEvents: stats.audits[id] || 0,
       },
     },
     works,
@@ -367,7 +336,7 @@ export const getBranchTeamMember = async (actor, userId) => {
 };
 
 async function loadMemberWorks(userId, branchId) {
-  const [rentals, customers, transfers, timelines, invoices] = await Promise.all([
+  const [rentals, customers, timelines, invoices] = await Promise.all([
     Rental.find({ branch: branchId, createdBy: userId })
       .select('rentalNumber status createdAt updatedAt totalAmount')
       .populate('customer', 'name')
@@ -376,14 +345,6 @@ async function loadMemberWorks(userId, branchId) {
       .lean(),
     Customer.find({ branch: branchId, createdBy: userId })
       .select('name phone status createdAt')
-      .sort({ createdAt: -1 })
-      .limit(15)
-      .lean(),
-    Transfer.find({
-      requestedBy: userId,
-      $or: [{ fromBranch: branchId }, { toBranch: branchId }],
-    })
-      .select('transferNumber status createdAt fromBranch toBranch')
       .sort({ createdAt: -1 })
       .limit(15)
       .lean(),
@@ -415,12 +376,6 @@ async function loadMemberWorks(userId, branchId) {
       status: c.status,
       createdAt: c.createdAt,
     })),
-    transfers: transfers.map((t) => ({
-      id: t._id.toString(),
-      transferNumber: t.transferNumber,
-      status: t.status,
-      createdAt: t.createdAt,
-    })),
     rentalActions: timelines.map((t) => ({
       id: t._id.toString(),
       rentalNumber: t.rental?.rentalNumber,
@@ -443,7 +398,7 @@ async function loadMemberWorks(userId, branchId) {
 
 async function loadMemberActivity(userId, branchId, limit = 25) {
   const fetchLimit = limit;
-  const [audits, rentals, timelines, customers, transfers, invoices] = await Promise.all([
+  const [audits, rentals, timelines, customers, invoices] = await Promise.all([
     AuditLog.find({ user: userId, branch: branchId })
       .sort({ createdAt: -1 })
       .limit(fetchLimit)
@@ -464,14 +419,6 @@ async function loadMemberActivity(userId, branchId, limit = 25) {
       .sort({ createdAt: -1 })
       .limit(fetchLimit)
       .lean(),
-    Transfer.find({
-      requestedBy: userId,
-      $or: [{ fromBranch: branchId }, { toBranch: branchId }],
-    })
-      .select('transferNumber status createdAt')
-      .sort({ createdAt: -1 })
-      .limit(fetchLimit)
-      .lean(),
     Invoice.find({ createdBy: userId, branch: branchId })
       .select('invoiceNumber status createdAt')
       .sort({ createdAt: -1 })
@@ -485,7 +432,6 @@ async function loadMemberActivity(userId, branchId, limit = 25) {
       ...rentals.map(toActivityFromRental),
       ...timelines.map(toActivityFromTimeline),
       ...customers.map(toActivityFromCustomer),
-      ...transfers.map(toActivityFromTransfer),
       ...invoices.map(toActivityFromInvoice),
     ],
     limit,

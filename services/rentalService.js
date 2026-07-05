@@ -16,6 +16,7 @@ import {
   ROLES,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
+import { applyComboUnitAssignments } from '../utils/comboUnitAssignments.js';
 import { applyDatePeriodFilter } from '../utils/datePeriodFilters.js';
 import {
   applyEmployeeRentalScope,
@@ -48,6 +49,7 @@ import {
   returnRentalUnits,
   runWithTransaction,
 } from './rentalAllocationService.js';
+import { mergeInvoiceIntoRentalAmounts } from '../utils/invoiceRentalSync.js';
 
 const RENTAL_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -55,7 +57,7 @@ const RENTAL_POPULATE = [
   { path: 'combo', select: 'name code' },
   { path: 'guarantor', select: 'name phone' },
   { path: 'handledBy', select: 'name email' },
-  { path: 'deliveryStaff', select: 'name email' },
+  { path: 'invoice', select: 'amounts status' },
 ];
 
 const ITEM_POPULATE = [
@@ -80,8 +82,7 @@ const buildRentalFilter = async (actor, query = {}) => {
   let filter = {};
 
   if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
-    filter.branch = actor.branch;
-  } else if (actor.role === ROLES.DELIVERY_STAFF) {
+    if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
     filter.branch = actor.branch;
   } else if (query.branch) {
     filter.branch = query.branch;
@@ -151,7 +152,7 @@ const loadRentalForActor = async (id, actor) => {
   if (!rental) throw new AppError('Rental not found', 404);
 
   const branchId = rental.branch?._id?.toString() || rental.branch?.toString();
-  const branchRoles = [ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE, ROLES.DELIVERY_STAFF];
+  const branchRoles = [ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE];
 
   if (branchRoles.includes(actor.role) && branchId !== actor.branch?.toString()) {
     throw new AppError('You do not have access to this rental', 403);
@@ -173,8 +174,13 @@ const loadRentalItems = async (rentalId) =>
 const assertSerialInventoryForLines = async (lines, _fulfillmentBranchId, options = {}) => {
   const { requireSerialAssignment = false } = options;
 
+  const productIds = [...new Set(lines.map((l) => l.product?.toString?.() || l.product))];
+  const products = await Product.find({ _id: { $in: productIds } }).populate('branch', 'code');
+  const productMap = new Map(products.map((p) => [p._id.toString(), p]));
+
   for (const line of lines) {
-    const product = await Product.findById(line.product).populate('branch', 'code');
+    const productId = line.product?.toString?.() || line.product;
+    const product = productMap.get(productId);
     if (!product) throw new AppError('Product not found', 404);
 
     if (!product.trackUnits) {
@@ -214,7 +220,7 @@ const assertSerialInventoryForLines = async (lines, _fulfillmentBranchId, option
   }
 };
 
-const resolveRentalSchedule = (payload) => {
+export const resolveRentalSchedule = (payload) => {
   const rentalType = payload.rentalType || RENTAL_TYPE.DIRECT;
   let startAt;
   if (rentalType === RENTAL_TYPE.DIRECT) {
@@ -239,6 +245,7 @@ export const buildBookingLines = async ({
   branchId,
   comboId,
   items = [],
+  comboUnits = [],
   scheduledStartAt,
   scheduledEndAt,
   rateType = 'daily',
@@ -246,13 +253,14 @@ export const buildBookingLines = async ({
   const lines = [];
 
   if (comboId) {
-    const comboLines = await buildComboRentalLines({
+    let comboLines = await buildComboRentalLines({
       comboId,
       branchId,
       scheduledStartAt,
       scheduledEndAt,
       rateType,
     });
+    comboLines = applyComboUnitAssignments(comboLines, comboUnits);
     lines.push(...comboLines);
   }
 
@@ -286,16 +294,15 @@ export const checkAvailability = async (payload, actor) => {
     branchId: fulfillmentBranchId,
     comboId: payload.combo,
     items: payload.items || [],
+    comboUnits: payload.comboUnits || [],
     scheduledStartAt: startAt,
     scheduledEndAt: endAt,
     rateType: payload.rateType || 'daily',
   });
 
-  if (!payload.combo) {
-    await assertSerialInventoryForLines(lines, fulfillmentBranchId, {
-      requireSerialAssignment: rentalType === RENTAL_TYPE.DIRECT,
-    });
-  }
+  await assertSerialInventoryForLines(lines, fulfillmentBranchId, {
+    requireSerialAssignment: rentalType === RENTAL_TYPE.DIRECT,
+  });
 
   return checkBookingAvailability({
     branchId: fulfillmentBranchId,
@@ -311,8 +318,20 @@ const createLineItems = async ({ rental, lines, durationDays, taxRate, session }
   const opts = session ? { session } : {};
   const created = [];
 
+  const productIds = [...new Set(lines.map((l) => l.product?.toString?.() || l.product))];
+  const unitIds = lines.filter((l) => l.productUnit).map((l) => l.productUnit);
+  const [productDocs, unitDocs] = await Promise.all([
+    Product.find({ _id: { $in: productIds } }).session(session || null),
+    unitIds.length
+      ? ProductUnit.find({ _id: { $in: unitIds } }).session(session || null)
+      : Promise.resolve([]),
+  ]);
+  const productMap = new Map(productDocs.map((p) => [p._id.toString(), p]));
+  const unitMap = new Map(unitDocs.map((u) => [u._id.toString(), u]));
+
   for (const line of lines) {
-    const product = await Product.findById(line.product).session(session || null);
+    const productId = line.product?.toString?.() || line.product;
+    const product = productMap.get(productId);
     if (!product) throw new AppError('Product not found', 404);
     if (product.status !== PRODUCT_STATUS.ACTIVE) {
       throw new AppError(`Product ${product.name} is not active`, 400);
@@ -320,7 +339,7 @@ const createLineItems = async ({ rental, lines, durationDays, taxRate, session }
 
     let inventoryBranch = product.branch;
     if (line.productUnit) {
-      const unit = await ProductUnit.findById(line.productUnit).session(session || null);
+      const unit = unitMap.get(line.productUnit.toString());
       if (unit?.branch) inventoryBranch = unit.branch;
     }
 
@@ -379,6 +398,12 @@ export const getRentalStats = async (actor, query = {}) => {
   return { total, byStatus };
 };
 
+const rentalToPublicJSON = (rental) => {
+  const json = rental.toPublicJSON();
+  json.amounts = mergeInvoiceIntoRentalAmounts(rental);
+  return json;
+};
+
 export const listRentals = async (query, actor) => {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(200, Math.max(1, Number(query.limit) || 10));
@@ -397,14 +422,14 @@ export const listRentals = async (query, actor) => {
   ]);
 
   return {
-    rentals: rentals.map((r) => r.toPublicJSON()),
+    rentals: rentals.map((r) => rentalToPublicJSON(r)),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   };
 };
 
 export const getRentalById = async (id, actor, { includeItems = true } = {}) => {
   const rental = await loadRentalForActor(id, actor);
-  const result = { rental: rental.toPublicJSON() };
+  const result = { rental: rentalToPublicJSON(rental) };
 
   if (includeItems) {
     const items = await loadRentalItems(rental._id);
@@ -421,6 +446,9 @@ export const createRental = async (payload, actor) => {
 
   const customer = await Customer.findById(payload.customer);
   if (!customer) throw new AppError('Customer not found', 404);
+  if (!customer.branch) {
+    throw new AppError('Customer has no branch assigned — update the customer profile', 400);
+  }
   if (customer.branch.toString() !== branchId.toString()) {
     throw new AppError('Customer does not belong to this branch', 400);
   }
@@ -445,20 +473,30 @@ export const createRental = async (payload, actor) => {
   );
 
   if (!availability.available) {
-    throw new AppError('One or more products are not available for the selected dates', 409);
+    const blocked = (availability.products || []).filter((p) => !p.isAvailable);
+    const detail = blocked
+      .map((p) => p.error || `product ${p.productId} (${p.availableCount ?? 0} available, ${p.requested ?? 1} needed)`)
+      .join('; ');
+    throw new AppError(
+      detail
+        ? `One or more products are not available: ${detail}`
+        : 'One or more products are not available for the selected dates',
+      409,
+    );
   }
 
   const lines = await buildBookingLines({
     branchId,
     comboId: payload.combo,
     items: payload.items || [],
+    comboUnits: payload.comboUnits || [],
     scheduledStartAt: startAt,
     scheduledEndAt: endAt,
     rateType: payload.rateType || 'daily',
   });
 
   await assertSerialInventoryForLines(lines, branchId, {
-    requireSerialAssignment,
+    requireSerialAssignment: rentalType === RENTAL_TYPE.DIRECT,
   });
 
   const durationDays = computeDurationDays(startAt, endAt);
@@ -478,7 +516,6 @@ export const createRental = async (payload, actor) => {
           guarantor: payload.guarantor || null,
           combo: payload.combo || null,
           handledBy: actor._id,
-          deliveryStaff: payload.deliveryStaff || null,
           status: RENTAL_STATUS.DRAFT,
           rentalType,
           scheduledStartAt: startAt,
@@ -504,8 +541,11 @@ export const createRental = async (payload, actor) => {
 
     rentalDoc.amounts = aggregateRentalAmounts(items, {
       taxRate,
-      deposit: payload.deposit,
+      deposit: Math.max(0, Number(payload.deposit) || 0),
     });
+    if (rentalDoc.amounts.deposit > rentalDoc.amounts.total) {
+      throw new AppError('Advance amount cannot exceed rental total', 400);
+    }
     await rentalDoc.save({ session });
 
     if (reserveNow) {
@@ -674,7 +714,6 @@ export const pickupRental = async (id, actor, payload = {}) => {
     rental.actualStartAt = payload.actualStartAt
       ? new Date(payload.actualStartAt)
       : new Date();
-    if (payload.deliveryStaff) rental.deliveryStaff = payload.deliveryStaff;
     rental.updatedBy = actor._id;
     await rental.save({ session });
 

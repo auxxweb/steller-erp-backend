@@ -30,19 +30,9 @@ import { ROLES } from '../models/constants/enums.js';
 
 const router = Router();
 
-const rentalRead = authorize(
-  ROLES.SUPER_ADMIN,
-  ROLES.BRANCH_ADMIN,
-  ROLES.EMPLOYEE,
-  ROLES.DELIVERY_STAFF,
-);
+const rentalRead = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE);
 const rentalWrite = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE);
-const rentalOps = authorize(
-  ROLES.SUPER_ADMIN,
-  ROLES.BRANCH_ADMIN,
-  ROLES.EMPLOYEE,
-  ROLES.DELIVERY_STAFF,
-);
+const rentalOps = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE);
 
 router.use(protect);
 

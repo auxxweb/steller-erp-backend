@@ -66,7 +66,7 @@ export const createMaintenanceTicket = async (payload, actor) => {
   assertBranch(actor, branchId);
 
   if (
-    [PRODUCT_UNIT_STATUS.RENTED, PRODUCT_UNIT_STATUS.RESERVED, PRODUCT_UNIT_STATUS.IN_TRANSFER].includes(
+    [PRODUCT_UNIT_STATUS.RENTED, PRODUCT_UNIT_STATUS.RESERVED].includes(
       unit.status,
     )
   ) {

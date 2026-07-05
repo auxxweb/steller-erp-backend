@@ -7,12 +7,7 @@ import { ROLES } from '../models/constants/enums.js';
 
 const router = Router();
 
-const scanRoles = authorize(
-  ROLES.SUPER_ADMIN,
-  ROLES.BRANCH_ADMIN,
-  ROLES.EMPLOYEE,
-  ROLES.DELIVERY_STAFF,
-);
+const scanRoles = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE);
 
 router.use(protect, scanRoles);
 

@@ -94,7 +94,9 @@ rentalItemSchema.methods.toPublicJSON = function toPublicJSON() {
             status: productUnit.status,
           }
         : productUnit,
-    combo: this.combo,
+    combo: this.combo && typeof this.combo === 'object' && this.combo._id
+      ? { id: this.combo._id, name: this.combo.name, code: this.combo.code }
+      : this.combo,
     quantity: this.quantity,
     rateType: this.rateType,
     unitRate: this.unitRate,

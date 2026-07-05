@@ -3,6 +3,21 @@ import { RENTAL_STATUS, RENTAL_TYPE } from '../models/constants/enums.js';
 const isValidObjectId = (value) =>
   typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
 
+const validateComboUnits = (comboUnits, errors, { required = false } = {}) => {
+  if (!comboUnits?.length) {
+    if (required) errors.push('comboUnits are required for direct combo rental');
+    return;
+  }
+  comboUnits.forEach((row, idx) => {
+    if (!isValidObjectId(row.product)) {
+      errors.push(`comboUnits[${idx}].product is invalid`);
+    }
+    if (!isValidObjectId(row.productUnit)) {
+      errors.push(`comboUnits[${idx}].productUnit is invalid`);
+    }
+  });
+};
+
 const validateLineItems = (items, errors, { required = true } = {}) => {
   if (!items?.length) {
     if (required) errors.push('At least one line item or combo is required');
@@ -57,12 +72,26 @@ export const validateCreateRental = (body) => {
     }
   } else if (!body.items?.length) {
     validateLineItems([], errors, { required: false });
+    if (body.rentalType === RENTAL_TYPE.DIRECT) {
+      validateComboUnits(body.comboUnits, errors, { required: true });
+    } else if (body.comboUnits?.length) {
+      validateComboUnits(body.comboUnits, errors);
+    }
   } else {
     validateLineItems(body.items, errors, { required: false });
   }
 
   if (body.taxRate !== undefined && (Number.isNaN(Number(body.taxRate)) || body.taxRate < 0)) {
     errors.push('taxRate must be non-negative');
+  }
+  if (body.deposit !== undefined) {
+    const deposit = Number(body.deposit);
+    if (Number.isNaN(deposit) || deposit < 0) {
+      errors.push('deposit must be a non-negative number');
+    }
+  }
+  if (body.skipAdvancePayment !== undefined && typeof body.skipAdvancePayment !== 'boolean') {
+    errors.push('skipAdvancePayment must be a boolean');
   }
 
   return errors;
@@ -126,6 +155,9 @@ export const validateCheckAvailability = (body) => {
   } else if (body.items?.length) {
     validateLineItems(body.items, errors, { required: false });
   }
+  if (body.comboUnits?.length) {
+    validateComboUnits(body.comboUnits, errors);
+  }
 
   if (body.excludeRentalId && !isValidObjectId(body.excludeRentalId)) {
     errors.push('Invalid excludeRentalId');
@@ -140,10 +172,4 @@ export const validateCancelRental = (body) => {
   return errors;
 };
 
-export const validatePickupRental = (body) => {
-  const errors = [];
-  if (body.deliveryStaff && !isValidObjectId(body.deliveryStaff)) {
-    errors.push('Invalid deliveryStaff ID');
-  }
-  return errors;
-};
+export const validatePickupRental = () => [];

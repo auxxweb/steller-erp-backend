@@ -19,36 +19,11 @@ import { logProductHistory, listProductHistory } from './productHistoryService.j
 const PRODUCT_POPULATE = [
   { path: 'branch', select: 'name code' },
   { path: 'category', select: 'name slug status' },
-  { path: 'branchLocations.branch', select: 'name code' },
 ];
 
-const resolveProductBranch = async (actor, payload) => {
-  const wantsBranch =
-    payload.inventoryScope === INVENTORY_SCOPE.BRANCH && payload.branch;
-
-  if (wantsBranch) {
-    const branchId =
-      actor.role === ROLES.SUPER_ADMIN
-        ? payload.branch
-        : resolveBranchId(actor, payload.branch);
-    return { branchId, inventoryScope: INVENTORY_SCOPE.BRANCH };
-  }
-
+const resolveProductBranch = async (actor) => {
   const commonBranch = await ensureCommonInventoryBranch(actor._id);
   return { branchId: commonBranch._id, inventoryScope: INVENTORY_SCOPE.COMMON };
-};
-
-const normalizeBranchLocations = (locations) => {
-  if (!locations) return undefined;
-  if (!Array.isArray(locations)) return undefined;
-  return locations
-    .filter((loc) => loc?.branch)
-    .map((loc) => ({
-      branch: loc.branch,
-      locationLabel: loc.locationLabel?.trim() || undefined,
-      quantity: loc.quantity != null ? Math.max(0, Number(loc.quantity)) : 0,
-      notes: loc.notes?.trim() || undefined,
-    }));
 };
 
 const formatProduct = (doc) => doc.toPublicJSON();
@@ -74,15 +49,9 @@ export const resolveBranchId = (actor, branchFromPayload) => {
 const buildProductFilter = (_actor, query = {}) => {
   const filter = {};
 
-  // Shared catalog: only filter by branch when explicitly requested (e.g. super-admin filter).
-  if (query.branch) {
-    filter.branch = query.branch;
-  }
-
   if (query.category) filter.category = query.category;
   if (query.status) filter.status = query.status;
   if (query.type) filter.type = query.type;
-  if (query.inventoryScope) filter.inventoryScope = query.inventoryScope;
 
   if (query.search?.trim()) {
     const term = query.search.trim();
@@ -155,7 +124,6 @@ export const getInventoryStats = async (actor, query = {}) => {
       },
     ]),
     ProductUnit.aggregate([
-      { $match: query.branch ? { branch: query.branch } : {} },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]),
   ]);
@@ -260,7 +228,7 @@ export const getProductHistory = async (id, actor, query = {}) => {
 
 export const createProduct = async (payload, actor) => {
   const normalized = normalizeProductPayload(payload);
-  const { branchId, inventoryScope } = await resolveProductBranch(actor, payload);
+  const { branchId, inventoryScope } = await resolveProductBranch(actor);
 
   const branch = await Branch.findById(branchId);
   if (!branch) throw new AppError('Branch not found', 404);
@@ -272,16 +240,14 @@ export const createProduct = async (payload, actor) => {
     (await generateSku(branchId, normalized.name));
 
   const duplicate = await Product.findOne({ branch: branchId, sku });
-  if (duplicate) throw new AppError('SKU already exists for this branch', 409);
-
-  const branchLocations = normalizeBranchLocations(payload.branchLocations);
+  if (duplicate) throw new AppError('SKU already exists', 409);
 
   const product = await Product.create({
     name: normalized.name.trim(),
     sku,
     branch: branchId,
     inventoryScope,
-    branchLocations: branchLocations || [],
+    branchLocations: [],
     category: normalized.category,
     description: normalized.description?.trim(),
     type: normalized.type || PRODUCT_TYPE.RENTAL,
@@ -394,24 +360,8 @@ export const updateProduct = async (id, payload, actor) => {
       sku,
       _id: { $ne: product._id },
     });
-    if (dup) throw new AppError('SKU already exists for this branch', 409);
+    if (dup) throw new AppError('SKU already exists', 409);
     product.sku = sku;
-  }
-
-  if (payload.branchLocations !== undefined) {
-    product.branchLocations = normalizeBranchLocations(payload.branchLocations) || [];
-  }
-
-  if (
-    actor.role === ROLES.SUPER_ADMIN &&
-    (payload.inventoryScope !== undefined || payload.branch !== undefined)
-  ) {
-    const { branchId, inventoryScope } = await resolveProductBranch(actor, {
-      branch: payload.branch ?? product.branch?._id ?? product.branch,
-      inventoryScope: payload.inventoryScope ?? product.inventoryScope,
-    });
-    product.branch = branchId;
-    product.inventoryScope = inventoryScope;
   }
 
   const statusChanged =

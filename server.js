@@ -16,6 +16,9 @@ const startServer = async () => {
   }
 
   const server = http.createServer(app);
+  server.timeout = 120_000;
+  server.headersTimeout = 125_000;
+  server.keepAliveTimeout = 65_000;
 
   server.listen(env.port, () => {
     console.log(`[server] Stellar ERP API running on port ${env.port} (${env.nodeEnv})`);

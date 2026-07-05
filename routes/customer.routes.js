@@ -42,13 +42,15 @@ const router = Router();
 
 const customerRead = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE);
 const customerWrite = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN);
+/** Inline customer creation during rental booking */
+const customerCreate = authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE);
 
 router.use(protect);
 
 router.get('/stats', customerRead, validateQuery(validateCustomerQuery), stats);
 router.get('/lookup', customerRead, lookupIdentity);
 router.get('/', customerRead, validateQuery(validateCustomerQuery), list);
-router.post('/', customerWrite, validateBody(validateCreateCustomer), create);
+router.post('/', customerCreate, validateBody(validateCreateCustomer), create);
 
 router.get('/:id/rentals', customerRead, getRentals);
 router.get('/:id/risk', customerRead, getRisk);

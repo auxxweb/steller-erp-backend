@@ -9,8 +9,11 @@ const connectDB = async () => {
   mongoose.set('strictQuery', true);
 
   const conn = await mongoose.connect(env.mongodbUri, {
-    maxPoolSize: 10,
-    serverSelectionTimeoutMS: 10000,
+    maxPoolSize: 25,
+    minPoolSize: 2,
+    serverSelectionTimeoutMS: 8000,
+    socketTimeoutMS: 45000,
+    maxIdleTimeMS: 30000,
   });
 
   console.log(`[db] MongoDB connected: ${conn.connection.host}`);

@@ -1,14 +1,56 @@
 import Rental from '../models/Rental.js';
 import Invoice from '../models/Invoice.js';
 import Customer from '../models/Customer.js';
-import { ROLES, RENTAL_TYPE } from '../models/constants/enums.js';
+import { ROLES, RENTAL_TYPE, INVOICE_STATUS } from '../models/constants/enums.js';
 import { applyDatePeriodFilter, resolveDatePeriodRange } from '../utils/datePeriodFilters.js';
 
 const RENTAL_POPULATE = [
   { path: 'branch', select: 'name code' },
   { path: 'customer', select: 'name phone company' },
   { path: 'handledBy', select: 'name' },
+  { path: 'invoice', select: 'amounts status isLocked' },
 ];
+
+const NON_BILLABLE_INVOICE_STATUSES = [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED];
+
+/**
+ * Resolve the "true" job amounts for a rental row: prefer the linked invoice
+ * (which reflects final billing + partial payments) when it exists and is not
+ * voided/cancelled, otherwise fall back to the rental's own amounts.
+ */
+const resolveRentalRowAmounts = (rental) => {
+  const inv = rental.invoice;
+  const invAmounts =
+    inv && typeof inv === 'object' && inv.amounts && !NON_BILLABLE_INVOICE_STATUSES.includes(inv.status)
+      ? inv.amounts
+      : null;
+
+  if (invAmounts) {
+    const paid = (invAmounts.advanceAmount || 0) + (invAmounts.amountPaid || 0);
+    return {
+      subtotal: invAmounts.subtotal || 0,
+      tax: invAmounts.tax || 0,
+      total: invAmounts.total || 0,
+      amountPaid: paid,
+      balanceDue: invAmounts.balanceDue || 0,
+      deposit: invAmounts.advanceAmount || 0,
+      lateFee: invAmounts.lateFee || 0,
+      damageFee: invAmounts.damageFee || 0,
+    };
+  }
+
+  const a = rental.amounts || {};
+  return {
+    subtotal: a.subtotal || 0,
+    tax: a.tax || 0,
+    total: a.total || 0,
+    amountPaid: a.amountPaid || 0,
+    balanceDue: a.balanceDue || 0,
+    deposit: a.deposit || 0,
+    lateFee: a.lateFee || 0,
+    damageFee: a.damageFee || 0,
+  };
+};
 
 const INVOICE_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -56,7 +98,7 @@ const buildRentalReportFilter = async (actor, query = {}) => {
 };
 
 const buildSalesReportFilter = (actor, query = {}) => {
-  const filter = {};
+  const filter = { status: { $nin: [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED] } };
   applyBranchScope(filter, actor, query);
 
   if (query.status) filter.status = query.status;
@@ -80,13 +122,79 @@ const rentalSummary = async (filter) => {
     Rental.aggregate([
       { $match: filter },
       {
+        $lookup: {
+          from: 'invoices',
+          localField: 'invoice',
+          foreignField: '_id',
+          as: 'invDoc',
+        },
+      },
+      { $unwind: { path: '$invDoc', preserveNullAndEmptyArrays: true } },
+      {
         $group: {
           _id: null,
           count: { $sum: 1 },
-          totalAmount: { $sum: { $ifNull: ['$amounts.total', 0] } },
-          totalPaid: { $sum: { $ifNull: ['$amounts.amountPaid', 0] } },
-          totalBalance: { $sum: { $ifNull: ['$amounts.balanceDue', 0] } },
-          totalDeposit: { $sum: { $ifNull: ['$amounts.deposit', 0] } },
+          totalAmount: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $ifNull: ['$invDoc._id', false] },
+                    { $not: { $in: ['$invDoc.status', [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED]] } },
+                  ],
+                },
+                { $ifNull: ['$invDoc.amounts.total', 0] },
+                { $ifNull: ['$amounts.total', 0] },
+              ],
+            },
+          },
+          totalPaid: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $ifNull: ['$invDoc._id', false] },
+                    { $not: { $in: ['$invDoc.status', [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED]] } },
+                  ],
+                },
+                {
+                  $add: [
+                    { $ifNull: ['$invDoc.amounts.advanceAmount', 0] },
+                    { $ifNull: ['$invDoc.amounts.amountPaid', 0] },
+                  ],
+                },
+                { $ifNull: ['$amounts.amountPaid', 0] },
+              ],
+            },
+          },
+          totalBalance: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $ifNull: ['$invDoc._id', false] },
+                    { $not: { $in: ['$invDoc.status', [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED]] } },
+                  ],
+                },
+                { $ifNull: ['$invDoc.amounts.balanceDue', 0] },
+                { $ifNull: ['$amounts.balanceDue', 0] },
+              ],
+            },
+          },
+          totalDeposit: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $ifNull: ['$invDoc._id', false] },
+                    { $not: { $in: ['$invDoc.status', [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED]] } },
+                  ],
+                },
+                { $ifNull: ['$invDoc.amounts.advanceAmount', 0] },
+                { $ifNull: ['$amounts.deposit', 0] },
+              ],
+            },
+          },
         },
       },
     ]),
@@ -110,7 +218,7 @@ const rentalSummary = async (filter) => {
 };
 
 const salesSummary = async (filter) => {
-  const [totals, statusCounts] = await Promise.all([
+  const [totals, statusCounts, closedCount] = await Promise.all([
     Invoice.aggregate([
       { $match: filter },
       {
@@ -127,6 +235,7 @@ const salesSummary = async (filter) => {
       },
     ]),
     Invoice.aggregate([{ $match: filter }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
+    Invoice.countDocuments({ ...filter, isLocked: true }),
   ]);
 
   const row = totals[0] || {};
@@ -135,14 +244,20 @@ const salesSummary = async (filter) => {
     if (_id) byStatus[_id] = count;
   });
 
+  const totalSales = row.total || 0;
+  const balanceDue = row.balanceDue || 0;
+  const totalReceived = totalSales - balanceDue;
+
   return {
     totalInvoices: row.count || 0,
+    closedInvoices: closedCount || 0,
     subtotal: row.subtotal || 0,
     tax: row.tax || 0,
-    totalSales: row.total || 0,
+    totalSales,
     amountPaid: row.amountPaid || 0,
     advanceAmount: row.advanceAmount || 0,
-    balanceDue: row.balanceDue || 0,
+    balanceDue,
+    totalReceived,
     byStatus,
   };
 };
@@ -167,7 +282,13 @@ export const getRentalJobReport = async (actor, query = {}) => {
 
   return {
     summary,
-    rentals: rentals.map((r) => r.toPublicJSON()),
+    rentals: rentals.map((r) => {
+      const json = r.toPublicJSON();
+      const resolved = resolveRentalRowAmounts(r);
+      json.amounts = { ...json.amounts, ...resolved };
+      json.hasInvoice = Boolean(r.invoice);
+      return json;
+    }),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   };
 };
@@ -207,22 +328,25 @@ export const exportRentalJobReport = async (actor, query = {}) => {
   const summary = await rentalSummary(filter);
   return {
     summary,
-    rows: rentals.map((r) => ({
-      rentalNumber: r.rentalNumber,
-      customer: r.customer?.name || '',
-      phone: r.customer?.phone || '',
-      branch: r.branch?.name || '',
-      status: r.status,
-      rentalType: r.rentalType,
-      scheduledStart: r.scheduledStartAt,
-      scheduledEnd: r.scheduledEndAt,
-      returnedAt: r.returnedAt,
-      total: r.amounts?.total ?? 0,
-      deposit: r.amounts?.deposit ?? 0,
-      paid: r.amounts?.amountPaid ?? 0,
-      balance: r.amounts?.balanceDue ?? 0,
-      createdAt: r.createdAt,
-    })),
+    rows: rentals.map((r) => {
+      const resolved = resolveRentalRowAmounts(r);
+      return {
+        rentalNumber: r.rentalNumber,
+        customer: r.customer?.name || '',
+        phone: r.customer?.phone || '',
+        branch: r.branch?.name || '',
+        status: r.status,
+        rentalType: r.rentalType,
+        scheduledStart: r.scheduledStartAt,
+        scheduledEnd: r.scheduledEndAt,
+        returnedAt: r.returnedAt,
+        total: resolved.total,
+        deposit: resolved.deposit,
+        paid: resolved.amountPaid,
+        balance: resolved.balanceDue,
+        createdAt: r.createdAt,
+      };
+    }),
   };
 };
 

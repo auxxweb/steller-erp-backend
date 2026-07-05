@@ -1,10 +1,8 @@
 import ProductUnit from '../models/ProductUnit.js';
-import Branch from '../models/Branch.js';
 import {
   PRODUCT_HISTORY_ACTION,
   PRODUCT_UNIT_STATUS,
   QR_SCAN_ACTION,
-  ROLES,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 import { parseQrPayload } from '../utils/parseQrPayload.js';
@@ -21,7 +19,6 @@ const UNIT_POPULATE = [
 const ACTION_LABELS = {
   [QR_SCAN_ACTION.PICKUP]: 'Pickup (checkout)',
   [QR_SCAN_ACTION.RETURN]: 'Return (check-in)',
-  [QR_SCAN_ACTION.TRANSFER]: 'Transfer out',
   [QR_SCAN_ACTION.MAINTENANCE]: 'Send to maintenance',
 };
 
@@ -53,14 +50,6 @@ export const getAllowedActions = (unit) => {
     add(QR_SCAN_ACTION.RETURN, true);
   } else {
     add(QR_SCAN_ACTION.RETURN, false, 'Unit is not currently rented');
-  }
-
-  if (status === PRODUCT_UNIT_STATUS.AVAILABLE) {
-    add(QR_SCAN_ACTION.TRANSFER, true);
-  } else if (status === PRODUCT_UNIT_STATUS.IN_TRANSFER) {
-    add(QR_SCAN_ACTION.TRANSFER, true, 'Complete transfer — mark available at branch');
-  } else {
-    add(QR_SCAN_ACTION.TRANSFER, false, 'Transfer requires available or in-transfer status');
   }
 
   if (
@@ -143,39 +132,6 @@ const applyReturn = async (unit, actor, notes) => {
   return { before, after: unit.status, action: PRODUCT_HISTORY_ACTION.QR_RETURN };
 };
 
-const applyTransfer = async (unit, actor, { notes, toBranchId } = {}) => {
-  if (unit.status === PRODUCT_UNIT_STATUS.AVAILABLE) {
-    unit.status = PRODUCT_UNIT_STATUS.IN_TRANSFER;
-    if (notes) unit.notes = notes;
-    await unit.save();
-    return {
-      before: PRODUCT_UNIT_STATUS.AVAILABLE,
-      after: unit.status,
-      action: PRODUCT_HISTORY_ACTION.QR_TRANSFER,
-      metadata: { phase: 'out', toBranchId },
-    };
-  }
-
-  if (unit.status === PRODUCT_UNIT_STATUS.IN_TRANSFER) {
-    if (toBranchId && actor.role === ROLES.SUPER_ADMIN) {
-      const branch = await Branch.findById(toBranchId);
-      if (!branch) throw new AppError('Target branch not found', 404);
-      unit.branch = toBranchId;
-    }
-    unit.status = PRODUCT_UNIT_STATUS.AVAILABLE;
-    if (notes) unit.notes = notes;
-    await unit.save();
-    return {
-      before: PRODUCT_UNIT_STATUS.IN_TRANSFER,
-      after: unit.status,
-      action: PRODUCT_HISTORY_ACTION.QR_TRANSFER,
-      metadata: { phase: 'in', branch: unit.branch },
-    };
-  }
-
-  throw new AppError('Unit must be available or in-transfer for transfer action', 400);
-};
-
 const applyMaintenance = async (unit, actor, notes) => {
   if (
     [PRODUCT_UNIT_STATUS.RENTED, PRODUCT_UNIT_STATUS.RETIRED, PRODUCT_UNIT_STATUS.LOST].includes(
@@ -214,9 +170,6 @@ export const executeQrScan = async (scannedValue, action, actor, options = {}) =
       break;
     case QR_SCAN_ACTION.RETURN:
       result = await applyReturn(unit, actor, options.notes);
-      break;
-    case QR_SCAN_ACTION.TRANSFER:
-      result = await applyTransfer(unit, actor, options);
       break;
     case QR_SCAN_ACTION.MAINTENANCE:
       result = await applyMaintenance(unit, actor, options.notes);

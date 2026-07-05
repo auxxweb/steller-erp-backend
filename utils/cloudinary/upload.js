@@ -1,12 +1,10 @@
+import { Readable } from 'node:stream';
 import env from '../../config/env.js';
 import { getCloudinary } from '../../config/cloudinary.js';
 import {
   IMAGE_THUMB_TRANSFORMATION,
   IMAGE_UPLOAD_TRANSFORMATION,
 } from './constants.js';
-
-const dataUriFromBuffer = (buffer, mimeType) =>
-  `data:${mimeType};base64,${buffer.toString('base64')}`;
 
 const formatUploadResult = (result) => ({
   publicId: result.public_id,
@@ -43,7 +41,7 @@ export const uploadBuffer = async ({
   const uploadTransformation =
     transformation ?? (isImage ? [IMAGE_UPLOAD_TRANSFORMATION] : undefined);
 
-  const result = await cloudinary.uploader.upload(dataUriFromBuffer(buffer, mimeType), {
+  const options = {
     folder,
     resource_type: resourceType,
     transformation: uploadTransformation,
@@ -51,9 +49,15 @@ export const uploadBuffer = async ({
     unique_filename: true,
     overwrite: false,
     tags,
-  });
+  };
 
-  return formatUploadResult(result);
+  return new Promise((resolve, reject) => {
+    const uploadStream = cloudinary.uploader.upload_stream(options, (error, result) => {
+      if (error) reject(error);
+      else resolve(formatUploadResult(result));
+    });
+    Readable.from(buffer).pipe(uploadStream);
+  });
 };
 
 /**

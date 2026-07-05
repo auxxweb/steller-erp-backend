@@ -10,7 +10,7 @@ const customerSchema = new mongoose.Schema(
     branch: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Branch',
-      required: [true, 'Branch is required'],
+      default: null,
       index: true,
     },
     customerType: {

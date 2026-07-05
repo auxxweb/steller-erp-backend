@@ -1,7 +1,12 @@
-import { COMBO_STATUS, COMBO_PRICING_RULE } from '../models/constants/enums.js';
+import { COMBO_STATUS } from '../models/constants/enums.js';
 
 const isValidObjectId = (value) =>
   typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
+
+const RATE_FIELDS = ['dailyRate', 'weeklyRate', 'monthlyRate'];
+
+const itemHasRate = (pricing = {}) =>
+  RATE_FIELDS.some((key) => pricing[key] != null && Number(pricing[key]) > 0);
 
 const validateItems = (items, errors) => {
   if (!items?.length) {
@@ -15,16 +20,31 @@ const validateItems = (items, errors) => {
     if (item.quantity !== undefined && (Number.isNaN(Number(item.quantity)) || item.quantity < 1)) {
       errors.push(`items[${idx}].quantity must be at least 1`);
     }
+    if (!itemHasRate(item.pricing)) {
+      errors.push(
+        `items[${idx}] needs at least one rental rate (daily, weekly, or monthly)`,
+      );
+    }
+    if (item.pricing) {
+      RATE_FIELDS.forEach((field) => {
+        if (
+          item.pricing[field] !== undefined &&
+          (Number.isNaN(Number(item.pricing[field])) || item.pricing[field] < 0)
+        ) {
+          errors.push(`items[${idx}].pricing.${field} must be a non-negative number`);
+        }
+      });
+    }
   });
 };
 
-const validatePricing = (pricing, errors) => {
-  if (!pricing) return;
-  if (pricing.discountPercent != null && (pricing.discountPercent < 0 || pricing.discountPercent > 100)) {
-    errors.push('discountPercent must be between 0 and 100');
+const validateLegacyPricing = (pricing, errors) => {
+  if (!pricing) {
+    errors.push('Combo pricing is required');
+    return;
   }
-  if (pricing.discountAmount != null && pricing.discountAmount < 0) {
-    errors.push('discountAmount must be non-negative');
+  if (!itemHasRate(pricing)) {
+    errors.push('At least one rental rate (daily, weekly, or monthly) is required');
   }
 };
 
@@ -33,18 +53,11 @@ export const validateCreateCombo = (body) => {
 
   if (!body.name?.trim()) errors.push('Combo name is required');
   if (!body.code?.trim()) errors.push('Combo code is required');
-  if (body.branch !== undefined && !isValidObjectId(body.branch)) {
-    errors.push('Invalid branch ID');
-  }
-  if (body.pricingRule && !Object.values(COMBO_PRICING_RULE).includes(body.pricingRule)) {
-    errors.push('Invalid pricing rule');
-  }
   if (body.status && !Object.values(COMBO_STATUS).includes(body.status)) {
     errors.push('Invalid status');
   }
 
   validateItems(body.items, errors);
-  validatePricing(body.pricing, errors);
 
   return errors;
 };
@@ -58,11 +71,8 @@ export const validateUpdateCombo = (body) => {
   if (body.code !== undefined && !body.code?.trim()) {
     errors.push('Code cannot be empty');
   }
-  if (body.pricingRule && !Object.values(COMBO_PRICING_RULE).includes(body.pricingRule)) {
-    errors.push('Invalid pricing rule');
-  }
   if (body.items) validateItems(body.items, errors);
-  validatePricing(body.pricing, errors);
+  else if (body.pricing) validateLegacyPricing(body.pricing, errors);
 
   return errors;
 };
@@ -80,9 +90,6 @@ export const validateComboQuery = (query) => {
   }
   if (query.status && !Object.values(COMBO_STATUS).includes(query.status)) {
     errors.push('Invalid status filter');
-  }
-  if (query.branch && !isValidObjectId(query.branch)) {
-    errors.push('Invalid branch filter');
   }
 
   return errors;

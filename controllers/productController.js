@@ -16,12 +16,6 @@ export const inventoryStats = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, data: { stats } });
 });
 
-export const branchInventory = asyncHandler(async (req, res) => {
-  const data = await productUnitService.listBranchInventory(req.user, req.query);
-
-  res.status(200).json({ success: true, data });
-});
-
 export const list = asyncHandler(async (req, res) => {
   const result = await productService.listProducts(req.query, req.user);
 

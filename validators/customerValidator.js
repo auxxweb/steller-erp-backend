@@ -27,9 +27,6 @@ export const validateCreateCustomer = (body) => {
   if (body.email && !/^\S+@\S+\.\S+$/.test(body.email)) {
     errors.push('Valid email is required');
   }
-  if (body.branch !== undefined && !isValidObjectId(body.branch)) {
-    errors.push('Invalid branch ID');
-  }
   if (body.customerType && !Object.values(CUSTOMER_TYPE).includes(body.customerType)) {
     errors.push('Invalid customer type');
   }
@@ -77,9 +74,6 @@ export const validateCustomerQuery = (query) => {
   }
   if (query.customerType && !Object.values(CUSTOMER_TYPE).includes(query.customerType)) {
     errors.push('Invalid customer type filter');
-  }
-  if (query.branch && !isValidObjectId(query.branch)) {
-    errors.push('Invalid branch filter');
   }
   if (query.riskLevel && !['low', 'medium', 'high'].includes(query.riskLevel)) {
     errors.push('Invalid risk level filter');

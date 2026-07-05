@@ -10,15 +10,22 @@ import {
   ROLES,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
+import { syncCustomerOutstandingBalance } from '../utils/customerBalance.js';
 import {
   applyEmployeeInvoiceScope,
   assertEmployeeInvoiceAccess,
 } from '../utils/employeeScope.js';
 import { generateDocumentNumber } from '../utils/documentNumber.js';
-import { recalculateInvoiceAmounts } from '../utils/invoiceCalculations.js';
+import { recalculateInvoiceAmounts, hasRecordedPayments } from '../utils/invoiceCalculations.js';
+import {
+  resolveSubtotalOverride,
+  syncRentalAmountsFromInvoice,
+} from '../utils/invoiceRentalSync.js';
+import { assertCanEditBillAmount } from '../utils/invoicePermissions.js';
 import { resolveInvoiceDateRange } from '../utils/invoiceDateFilters.js';
 import { notifyPaymentEvent } from './workflow/workflowNotificationService.js';
 import { runWorkflowTransaction } from './workflow/runTransaction.js';
+import { getRentalById } from './rentalService.js';
 import {
   buildWhatsAppShareText,
   renderInvoiceHtml,
@@ -78,8 +85,11 @@ const buildLineItemsFromRental = (items, taxRate) =>
   });
 
 const applyAmountsToInvoice = (invoice, overrides = {}) => {
+  const subtotalOverride = resolveSubtotalOverride(invoice, overrides);
+
   const amounts = recalculateInvoiceAmounts({
     lineItems: invoice.lineItems,
+    subtotalOverride,
     discount: overrides.discount ?? invoice.amounts?.discount ?? 0,
     lateFee: overrides.lateFee ?? invoice.amounts?.lateFee ?? 0,
     damageFee: overrides.damageFee ?? invoice.amounts?.damageFee ?? 0,
@@ -107,12 +117,31 @@ const applyAmountsToInvoice = (invoice, overrides = {}) => {
   return invoice;
 };
 
-const assertInvoiceEditable = (invoice) => {
-  if (invoice.isLocked) {
-    throw new AppError('Invoice is closed — no further edits allowed', 400);
+const LOCKED_EDIT_ROLES = [ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE];
+
+const syncInvoiceStatusFromAmounts = (invoice) => {
+  if (invoice.status === INVOICE_STATUS.VOID) return;
+
+  const balance = invoice.amounts?.balanceDue ?? 0;
+  const total = invoice.amounts?.total ?? 0;
+  const collected = (invoice.amounts?.advanceAmount ?? 0) + (invoice.amounts?.amountPaid ?? 0);
+
+  if (balance <= 0) {
+    invoice.status = INVOICE_STATUS.PAID;
+    if (!invoice.paidAt) invoice.paidAt = new Date();
+  } else if (collected > 0 && balance < total) {
+    invoice.status = INVOICE_STATUS.PARTIALLY_PAID;
+  } else if (invoice.isLocked) {
+    invoice.status = INVOICE_STATUS.ISSUED;
   }
+};
+
+const assertInvoiceEditable = (invoice, actor) => {
   if (invoice.status === INVOICE_STATUS.VOID) {
     throw new AppError('Cannot edit a void invoice', 400);
+  }
+  if (invoice.isLocked && !LOCKED_EDIT_ROLES.includes(actor.role)) {
+    throw new AppError('Invoice is closed — contact an admin to edit', 400);
   }
 };
 
@@ -168,6 +197,8 @@ export const getInvoiceById = async (id, actor) => {
  * Create or return existing draft invoice for a returned rental (one per rental).
  */
 export const createOrGetDraftInvoiceFromRental = async (rentalId, actor) => {
+  await getRentalById(rentalId, actor, { includeItems: false });
+
   const rental = await Rental.findById(rentalId).populate('branch', 'code name phone email address settings');
   if (!rental) throw new AppError('Rental not found', 404);
 
@@ -246,6 +277,9 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
 
     await invoice.populate(POPULATE);
     return invoice;
+  }).then(async (invoice) => {
+    await syncRentalAmountsFromInvoice(rental._id, invoice);
+    return invoice;
   });
 };
 
@@ -262,7 +296,15 @@ export const generateInvoiceFromRental = async (rentalId, actor, options = {}) =
 
 export const updateInvoice = async (id, actor, payload) => {
   const invoice = await getInvoiceById(id, actor);
-  assertInvoiceEditable(invoice);
+  assertInvoiceEditable(invoice, actor);
+
+  if (hasRecordedPayments(invoice)) {
+    if (payload.amounts?.subtotal !== undefined) {
+      throw new AppError('Bill amount cannot be changed after a payment has been recorded', 400);
+    }
+  } else if (payload.amounts?.subtotal !== undefined) {
+    assertCanEditBillAmount(actor);
+  }
 
   if (payload.customerSnapshot) {
     invoice.customerSnapshot = {
@@ -302,14 +344,6 @@ export const updateInvoice = async (id, actor, payload) => {
       ...invoice.payment?.toObject?.() || invoice.payment,
       ...payload.payment,
     };
-    const { type, cashAmount = 0, onlineAmount = 0 } = invoice.payment;
-    if (type === INVOICE_PAYMENT_TYPE.CASH) {
-      invoice.payment.cashAmount = invoice.amounts?.balanceDue ?? cashAmount;
-      invoice.payment.onlineAmount = 0;
-    } else if (type === INVOICE_PAYMENT_TYPE.ONLINE) {
-      invoice.payment.onlineAmount = invoice.amounts?.balanceDue ?? onlineAmount;
-      invoice.payment.cashAmount = 0;
-    }
   }
 
   const amountOverrides = payload.amounts ? { ...payload.amounts } : {};
@@ -317,6 +351,7 @@ export const updateInvoice = async (id, actor, payload) => {
     amountOverrides.gstEnabled = Boolean(amountOverrides.gstEnabled);
   }
   applyAmountsToInvoice(invoice, amountOverrides);
+  syncInvoiceStatusFromAmounts(invoice);
 
   if (invoice.payment?.type === INVOICE_PAYMENT_TYPE.SPLIT) {
     const cash = Number(invoice.payment.cashAmount) || 0;
@@ -327,7 +362,72 @@ export const updateInvoice = async (id, actor, payload) => {
   }
 
   await invoice.save();
+  await syncCustomerOutstandingBalance(invoice.customer);
+  if (invoice.rental) {
+    await syncRentalAmountsFromInvoice(invoice.rental, invoice);
+  }
   await invoice.populate(POPULATE);
+  return invoice;
+};
+
+/**
+ * Record a partial or full payment against an invoice (works on closed invoices).
+ */
+export const recordInvoicePayment = async (id, actor, payload) => {
+  const invoice = await getInvoiceById(id, actor);
+  if (invoice.status === INVOICE_STATUS.VOID) {
+    throw new AppError('Cannot record payment on a void invoice', 400);
+  }
+
+  const amount = Math.max(0, Number(payload.amount) || 0);
+  if (amount <= 0) {
+    throw new AppError('Payment amount must be greater than zero', 400);
+  }
+
+  const balance = invoice.amounts?.balanceDue ?? 0;
+  if (amount > balance + 0.01) {
+    throw new AppError(`Payment exceeds balance due (₹${balance})`, 400);
+  }
+
+  const paidAt = payload.paidAt ? new Date(payload.paidAt) : new Date();
+  if (Number.isNaN(paidAt.getTime())) {
+    throw new AppError('Invalid payment date', 400);
+  }
+
+  const method = payload.method || INVOICE_PAYMENT_TYPE.CASH;
+  if (!Object.values(INVOICE_PAYMENT_TYPE).includes(method)) {
+    throw new AppError('Invalid payment method', 400);
+  }
+
+  if (!invoice.payments) invoice.payments = [];
+  invoice.payments.push({
+    amount,
+    method,
+    paidAt,
+    notes: payload.notes?.trim(),
+    recordedBy: actor._id,
+  });
+
+  applyAmountsToInvoice(invoice, {
+    amountPaid: (invoice.amounts?.amountPaid ?? 0) + amount,
+  });
+  syncInvoiceStatusFromAmounts(invoice);
+
+  await invoice.save();
+  await syncCustomerOutstandingBalance(invoice.customer);
+  if (invoice.rental) {
+    await syncRentalAmountsFromInvoice(invoice.rental, invoice);
+  }
+  await invoice.populate(POPULATE);
+
+  await notifyPaymentEvent({
+    branchId: invoice.branch._id || invoice.branch,
+    customerId: invoice.customer._id?.toString() || invoice.customer.toString(),
+    title: 'Payment received',
+    body: `₹${amount} on ${invoice.invoiceNumber} — balance ₹${invoice.amounts?.balanceDue ?? 0}`,
+    data: { invoiceId: invoice._id.toString() },
+  });
+
   return invoice;
 };
 
@@ -350,11 +450,17 @@ export const finalizeInvoice = async (id, actor) => {
   } else if (balance <= 0) {
     invoice.status = INVOICE_STATUS.PAID;
     invoice.paidAt = new Date();
+  } else if ((invoice.amounts?.advanceAmount ?? 0) + (invoice.amounts?.amountPaid ?? 0) > 0) {
+    invoice.status = INVOICE_STATUS.PARTIALLY_PAID;
   } else {
     invoice.status = INVOICE_STATUS.ISSUED;
   }
 
   await invoice.save();
+  await syncCustomerOutstandingBalance(invoice.customer);
+  if (invoice.rental) {
+    await syncRentalAmountsFromInvoice(invoice.rental, invoice);
+  }
   await invoice.populate(POPULATE);
 
   await notifyPaymentEvent({
@@ -398,5 +504,6 @@ export const voidInvoice = async (id, actor, reason) => {
   invoice.voidReason = reason?.trim();
   invoice.isLocked = true;
   await invoice.save();
+  await syncCustomerOutstandingBalance(invoice.customer);
   return invoice;
 };

@@ -90,22 +90,6 @@ const USERS = [
     employeeId: 'DEL-E01',
     phone: '+919800000021',
   },
-  {
-    name: 'Mumbai Delivery',
-    email: 'mumbai.delivery@stellar.demo',
-    role: ROLES.DELIVERY_STAFF,
-    branchCode: 'MUM',
-    employeeId: 'MUM-DLV',
-    phone: '+919800000013',
-  },
-  {
-    name: 'Delhi Delivery',
-    email: 'delhi.delivery@stellar.demo',
-    role: ROLES.DELIVERY_STAFF,
-    branchCode: 'DEL',
-    employeeId: 'DEL-DLV',
-    phone: '+919800000022',
-  },
 ];
 
 async function upsertBranch(def) {
@@ -190,7 +174,6 @@ const LOGIN_PATHS = {
   [ROLES.SUPER_ADMIN]: '/admin',
   [ROLES.BRANCH_ADMIN]: '/branch',
   [ROLES.EMPLOYEE]: '/employee',
-  [ROLES.DELIVERY_STAFF]: '/delivery',
 };
 
 const seed = async () => {

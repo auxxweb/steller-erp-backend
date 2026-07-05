@@ -4,7 +4,6 @@ export const ROLES = {
   SUPER_ADMIN: 'super_admin',
   BRANCH_ADMIN: 'branch_admin',
   EMPLOYEE: 'employee',
-  DELIVERY_STAFF: 'delivery_staff',
 };
 
 export const USER_STATUS = {
@@ -53,7 +52,6 @@ export const PRODUCT_UNIT_STATUS = {
   RESERVED: 'reserved',
   RENTED: 'rented',
   MAINTENANCE: 'maintenance',
-  IN_TRANSFER: 'in_transfer',
   RETIRED: 'retired',
   LOST: 'lost',
 };
@@ -69,7 +67,6 @@ export const PRODUCT_CONDITION = {
 export const QR_SCAN_ACTION = {
   PICKUP: 'pickup',
   RETURN: 'return',
-  TRANSFER: 'transfer',
   MAINTENANCE: 'maintenance',
 };
 
@@ -208,25 +205,10 @@ export const MAINTENANCE_TYPE = {
   REPAIR: 'repair',
 };
 
-export const TRANSFER_STATUS = {
-  PENDING: 'pending',
-  APPROVED: 'approved',
-  IN_TRANSIT: 'in_transit',
-  DELIVERED: 'delivered',
-  CANCELLED: 'cancelled',
-};
-
-export const TRANSFER_ITEM_STATUS = {
-  PENDING: 'pending',
-  DISPATCHED: 'dispatched',
-  DELIVERED: 'delivered',
-};
-
 export const NOTIFICATION_TYPE = {
   RENTAL: 'rental',
   PAYMENT: 'payment',
   MAINTENANCE: 'maintenance',
-  TRANSFER: 'transfer',
   SYSTEM: 'system',
   LEAVE: 'leave',
   ALERT: 'alert',
@@ -245,6 +227,21 @@ export const ATTENDANCE_STATUS = {
   LATE: 'late',
   HALF_DAY: 'half_day',
   ON_LEAVE: 'on_leave',
+};
+
+/** Live punch clock state for a single work day */
+export const PUNCH_STATE = {
+  OUT: 'out',
+  WORKING: 'working',
+  ON_BREAK: 'on_break',
+  DONE: 'done',
+};
+
+export const PUNCH_ACTION = {
+  PUNCH_IN: 'punch_in',
+  START_BREAK: 'start_break',
+  END_BREAK: 'end_break',
+  PUNCH_OUT: 'punch_out',
 };
 
 export const LEAVE_STATUS = {

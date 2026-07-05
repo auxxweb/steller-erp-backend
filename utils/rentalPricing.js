@@ -86,6 +86,6 @@ export const aggregateRentalAmounts = (lines, { taxRate = 0, deposit = 0 } = {})
     lateFee: 0,
     damageFee: 0,
     amountPaid: 0,
-    balanceDue: total + (deposit || 0),
+    balanceDue: Math.max(0, total - (deposit || 0)),
   };
 };

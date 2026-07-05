@@ -25,7 +25,7 @@ export const validateRegister = (body) => {
     errors.push('Invalid branch ID');
   }
 
-  const rolesRequiringBranch = [ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE, ROLES.DELIVERY_STAFF];
+  const rolesRequiringBranch = [ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE];
   if (body.role && rolesRequiringBranch.includes(body.role) && !body.branch) {
     errors.push('Branch is required for this role');
   }

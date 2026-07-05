@@ -35,7 +35,9 @@ export const lookupIdentity = asyncHandler(async (req, res) => {
 });
 
 export const getOne = asyncHandler(async (req, res) => {
-  const customer = await customerService.getCustomerById(req.params.id, req.user);
+  const customer = await customerService.getCustomerById(req.params.id, req.user, {
+    syncBalance: true,
+  });
   res.status(200).json({
     success: true,
     data: { customer: customer.toPublicJSON() },

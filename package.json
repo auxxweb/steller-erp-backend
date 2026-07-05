@@ -10,6 +10,7 @@
     "seed": "node scripts/seed.js",
     "seed:admin": "node scripts/seedSuperAdmin.js",
     "seed:inventory": "node scripts/seed-inventory-catalog.js",
+    "reset:catalog": "node scripts/reset-catalog.js",
     "migrate:inventory-codes": "node scripts/migrate-inventory-unit-codes.js"
   },
   "keywords": [
@@ -24,6 +25,7 @@
     "archiver": "^8.0.0",
     "bcryptjs": "^3.0.3",
     "cloudinary": "^2.10.0",
+    "compression": "^1.8.1",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",

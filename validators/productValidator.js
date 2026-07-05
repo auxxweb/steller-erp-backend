@@ -1,29 +1,7 @@
-import { INVENTORY_SCOPE, PRODUCT_STATUS, PRODUCT_TYPE } from '../models/constants/enums.js';
+import { PRODUCT_STATUS, PRODUCT_TYPE } from '../models/constants/enums.js';
 
 const isValidObjectId = (value) =>
   !value || (typeof value === 'string' && /^[a-f\d]{24}$/i.test(value));
-
-const validateBranchLocations = (locations, errors) => {
-  if (locations === undefined) return;
-  if (!Array.isArray(locations)) {
-    errors.push('branchLocations must be an array');
-    return;
-  }
-  locations.forEach((loc, i) => {
-    if (!loc?.branch || !isValidObjectId(loc.branch)) {
-      errors.push(`branchLocations[${i}].branch must be a valid branch ID`);
-    }
-    if (loc.quantity !== undefined && (Number.isNaN(Number(loc.quantity)) || loc.quantity < 0)) {
-      errors.push(`branchLocations[${i}].quantity must be a non-negative number`);
-    }
-    if (loc.locationLabel && loc.locationLabel.length > 100) {
-      errors.push(`branchLocations[${i}].locationLabel must not exceed 100 characters`);
-    }
-    if (loc.notes && loc.notes.length > 200) {
-      errors.push(`branchLocations[${i}].notes must not exceed 200 characters`);
-    }
-  });
-};
 
 const validatePricing = (pricing, errors, prefix = 'pricing') => {
   if (!pricing) return;
@@ -68,13 +46,6 @@ export const validateCreateProduct = (body) => {
   if (!body.category || !isValidObjectId(body.category)) {
     errors.push('Valid category is required');
   }
-  if (body.inventoryScope !== undefined && !Object.values(INVENTORY_SCOPE).includes(body.inventoryScope)) {
-    errors.push('Invalid inventoryScope');
-  }
-  if (body.branch !== undefined && body.branch !== null && !isValidObjectId(body.branch)) {
-    errors.push('Invalid branch ID');
-  }
-  validateBranchLocations(body.branchLocations, errors);
   if (body.sku && body.sku.length > 50) errors.push('SKU must not exceed 50 characters');
   if (body.status && !Object.values(PRODUCT_STATUS).includes(body.status)) {
     errors.push('Invalid product status');
@@ -139,13 +110,6 @@ export const validateUpdateProduct = (body) => {
   if (body.images !== undefined && !Array.isArray(body.images)) {
     errors.push('Images must be an array');
   }
-  if (body.inventoryScope !== undefined && !Object.values(INVENTORY_SCOPE).includes(body.inventoryScope)) {
-    errors.push('Invalid inventoryScope');
-  }
-  if (body.branch !== undefined && body.branch !== null && !isValidObjectId(body.branch)) {
-    errors.push('Invalid branch ID');
-  }
-  validateBranchLocations(body.branchLocations, errors);
   validatePricing(body.pricing, errors);
 
   if (body.advancePayment !== undefined) {
@@ -184,14 +148,8 @@ export const validateProductQuery = (query) => {
   if (query.status && !Object.values(PRODUCT_STATUS).includes(query.status)) {
     errors.push('Invalid status filter');
   }
-  if (query.branch && !isValidObjectId(query.branch)) {
-    errors.push('Invalid branch filter');
-  }
   if (query.category && !isValidObjectId(query.category)) {
     errors.push('Invalid category filter');
-  }
-  if (query.inventoryScope && !Object.values(INVENTORY_SCOPE).includes(query.inventoryScope)) {
-    errors.push('Invalid inventoryScope filter');
   }
 
   return errors;

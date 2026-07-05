@@ -79,23 +79,16 @@ export const getCatalogUnit = async (unitId) => {
 };
 
 const resolveQrPayload = (unit) => {
+  if (unit.serialNumber?.trim()) return unit.serialNumber.trim();
   if (unit.qrPayload) return unit.qrPayload;
-  throw new AppError('Unit has no QR payload', 404);
+  throw new AppError('Unit has no serial number or QR payload', 404);
 };
 
 export const getUnitQrImage = async (unitId) => {
   const unit = await ProductUnit.findById(unitId);
   if (!unit) throw new AppError('Product unit not found', 404);
 
-  let payload = unit.qrPayload;
-  if (!payload || !unit.qrCode) {
-    const qr = await generateUnitQr(unit);
-    unit.qrPayload = qr.payload;
-    unit.qrCode = qr.dataUrl;
-    await unit.save();
-    payload = qr.payload;
-  }
-
+  const payload = resolveQrPayload(unit);
   const buffer = await generateQrBuffer(payload);
   const filename = `${sanitizeFilename(payload)}.png`;
 
@@ -143,7 +136,7 @@ export const buildBulkQrZip = async (query = {}) => {
     (async () => {
       const usedNames = new Set();
       for (const unit of slice) {
-        const payload = unit.qrPayload || unit.assetTag || unit.serialNumber;
+        const payload = unit.serialNumber?.trim() || unit.qrPayload || unit.assetTag;
         if (!payload) continue;
 
         let baseName = sanitizeFilename(payload);

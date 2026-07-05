@@ -20,11 +20,20 @@ export const update = asyncHandler(async (req, res) => {
   });
 });
 
+export const recordPayment = asyncHandler(async (req, res) => {
+  const invoice = await invoiceService.recordInvoicePayment(req.params.id, req.user, req.body);
+  res.status(200).json({
+    success: true,
+    message: 'Payment recorded',
+    data: { invoice: invoice.toPublicJSON() },
+  });
+});
+
 export const finalize = asyncHandler(async (req, res) => {
   const invoice = await invoiceService.finalizeInvoice(req.params.id, req.user);
   res.status(200).json({
     success: true,
-    message: 'Invoice closed — no further edits allowed',
+    message: 'Invoice closed',
     data: { invoice: invoice.toPublicJSON() },
   });
 });

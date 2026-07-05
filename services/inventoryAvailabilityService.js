@@ -1,15 +1,11 @@
 import Product from '../models/Product.js';
 import ProductUnit from '../models/ProductUnit.js';
 import Maintenance from '../models/Maintenance.js';
-import Transfer from '../models/Transfer.js';
 import Combo from '../models/Combo.js';
 import {
   PRODUCT_UNIT_STATUS,
   MAINTENANCE_STATUS,
-  TRANSFER_STATUS,
-  TRANSFER_ITEM_STATUS,
 } from '../models/constants/enums.js';
-import { getCommonInventoryBranchId } from '../utils/rentalInventoryHelpers.js';
 import {
   rangesOverlap,
   findOverlappingRentalIds,
@@ -33,7 +29,6 @@ export {
 /** Unit statuses that never count as rentable */
 export const UNAVAILABLE_UNIT_STATUSES = [
   PRODUCT_UNIT_STATUS.MAINTENANCE,
-  PRODUCT_UNIT_STATUS.IN_TRANSFER,
   PRODUCT_UNIT_STATUS.RETIRED,
   PRODUCT_UNIT_STATUS.LOST,
   PRODUCT_UNIT_STATUS.RENTED,
@@ -78,60 +73,68 @@ export const findMaintenanceBlockedUnitIds = async ({
 };
 
 /**
- * Units on in-progress transfers (network-wide, filtered to a product).
- */
-export const findTransferBlockedUnitIds = async ({
-  productId,
-  excludeTransferId = null,
-  locationBranchId = null,
-}) => {
-  const unitIds = await productUnitIds(productId, locationBranchId);
-  if (!unitIds.length) return [];
-
-  const unitIdSet = new Set(unitIds.map((id) => id.toString()));
-  const filter = {
-    status: {
-      $in: [TRANSFER_STATUS.APPROVED, TRANSFER_STATUS.IN_TRANSIT],
-    },
-  };
-  if (excludeTransferId) filter._id = { $ne: excludeTransferId };
-
-  const transfers = await Transfer.find(filter).select('items').lean();
-  const blocked = new Set();
-
-  for (const transfer of transfers) {
-    for (const item of transfer.items || []) {
-      const unitId = item.productUnit?.toString();
-      if (
-        unitId &&
-        unitIdSet.has(unitId) &&
-        [TRANSFER_ITEM_STATUS.PENDING, TRANSFER_ITEM_STATUS.DISPATCHED].includes(
-          item.itemStatus,
-        )
-      ) {
-        blocked.add(unitId);
-      }
-    }
-  }
-
-  return [...blocked];
-};
-
-/**
  * Central availability check for a product in a booking window (network pool).
  * @param locationBranchId — optional: only count units physically at this branch
  */
 export const checkProductAvailability = async ({
-  branchId,
+  branchId: _branchId,
   productId,
   quantity,
   startAt,
   endAt,
   excludeRentalId = null,
-  excludeTransferId = null,
   locationBranchId = null,
+  productUnitId = null,
 }) => {
-  const location = locationBranchId || branchId || null;
+  const location = locationBranchId || null;
+
+  if (productUnitId) {
+    const unit = await ProductUnit.findById(productUnitId).lean();
+    if (!unit || unit.product.toString() !== productId.toString()) {
+      return {
+        productId,
+        requested: quantity,
+        totalUnits: 0,
+        allocatedInWindow: 0,
+        availableCount: 0,
+        assignableUnits: [],
+        maintenanceBlocked: 0,
+        unavailableUnitCount: 0,
+        isAvailable: false,
+        error: 'Selected serial does not match this product',
+      };
+    }
+
+    const busyIds = await findBusyUnitIds({ startAt, endAt, excludeRentalId });
+    const maintenanceIds = await findMaintenanceBlockedUnitIds({
+      productId,
+      startAt,
+      endAt,
+      locationBranchId: location,
+    });
+
+    const unitBlocked =
+      busyIds.includes(unit._id.toString()) ||
+      maintenanceIds.includes(unit._id.toString()) ||
+      UNAVAILABLE_UNIT_STATUSES.includes(unit.status);
+
+    const assignable =
+      !unitBlocked &&
+      [PRODUCT_UNIT_STATUS.AVAILABLE, PRODUCT_UNIT_STATUS.RESERVED].includes(unit.status);
+
+    return {
+      productId,
+      productUnitId,
+      requested: quantity,
+      totalUnits: 1,
+      allocatedInWindow: busyIds.includes(unit._id.toString()) ? 1 : 0,
+      availableCount: assignable ? 1 : 0,
+      assignableUnits: assignable ? [unit] : [],
+      maintenanceBlocked: maintenanceIds.includes(unit._id.toString()) ? 1 : 0,
+      unavailableUnitCount: UNAVAILABLE_UNIT_STATUSES.includes(unit.status) ? 1 : 0,
+      isAvailable: assignable && quantity <= 1,
+    };
+  }
 
   const base = await validateProductAvailability({
     productId,
@@ -142,16 +145,11 @@ export const checkProductAvailability = async ({
     locationBranchId: location,
   });
 
-  const [maintenanceIds, transferIds, unavailableUnits] = await Promise.all([
+  const [maintenanceIds, unavailableUnits] = await Promise.all([
     findMaintenanceBlockedUnitIds({
       productId,
       startAt,
       endAt,
-      locationBranchId: location,
-    }),
-    findTransferBlockedUnitIds({
-      productId,
-      excludeTransferId,
       locationBranchId: location,
     }),
     ProductUnit.countDocuments({
@@ -167,22 +165,18 @@ export const checkProductAvailability = async ({
     excludeRentalId,
   });
 
-  const blockedSet = new Set([...maintenanceIds, ...transferIds, ...busyIds]);
+  const blockedSet = new Set([...maintenanceIds, ...busyIds]);
 
   const assignableUnits = base.assignableUnits.filter(
     (u) => !blockedSet.has(u._id.toString()),
   );
 
-  const effectiveAvailable = Math.max(
-    0,
-    base.availableCount - maintenanceIds.length - transferIds.length,
-  );
+  const effectiveAvailable = Math.max(0, base.availableCount - maintenanceIds.length);
 
   return {
     ...base,
     assignableUnits,
     maintenanceBlocked: maintenanceIds.length,
-    transferBlocked: transferIds.length,
     unavailableUnitCount: unavailableUnits,
     isAvailable:
       base.isAvailable &&
@@ -204,14 +198,10 @@ export const checkBookingAvailability = async ({
 }) => {
   let comboResult = null;
   if (combo) {
-    const commonBranchId = await getCommonInventoryBranchId();
-    const comboBranchOr = [{ branch: branchId }];
-    if (commonBranchId) comboBranchOr.push({ branch: commonBranchId });
-
     const comboDoc =
       typeof combo === 'object' && combo.items
         ? combo
-        : await Combo.findOne({ _id: combo, $or: comboBranchOr });
+        : await Combo.findById(combo);
 
     if (!comboDoc) {
       comboResult = { isAvailable: false, error: 'Combo not found' };
@@ -234,6 +224,7 @@ export const checkBookingAvailability = async ({
         startAt,
         endAt,
         excludeRentalId,
+        productUnitId: line.productUnit || null,
       }),
     ),
   );

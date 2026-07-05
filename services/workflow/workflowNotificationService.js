@@ -10,7 +10,6 @@ export const notifyRentalEvent = async ({
   const branchId = rental.branch?._id || rental.branch;
   const userIds = [
     rental.handledBy?._id || rental.handledBy,
-    rental.deliveryStaff?._id || rental.deliveryStaff,
     ...extraUserIds,
   ].filter(Boolean);
 

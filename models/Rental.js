@@ -35,11 +35,6 @@ const rentalSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
-    deliveryStaff: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
-      default: null,
-    },
     combo: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Combo',
@@ -123,7 +118,6 @@ rentalSchema.methods.toPublicJSON = function toPublicJSON() {
         ? { id: combo._id, name: combo.name, code: combo.code }
         : combo,
     handledBy: this.handledBy,
-    deliveryStaff: this.deliveryStaff,
     status: this.status,
     rentalType: this.rentalType,
     scheduledStartAt: this.scheduledStartAt,

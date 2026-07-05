@@ -30,10 +30,6 @@ export const validateCreateCategory = (body) => {
     errors.push('Invalid category status');
   }
 
-  if (body.branch !== undefined && body.branch !== null && !isValidObjectId(body.branch)) {
-    errors.push('Invalid branch ID');
-  }
-
   return errors;
 };
 
@@ -64,10 +60,6 @@ export const validateUpdateCategory = (body) => {
     errors.push('Invalid category status');
   }
 
-  if (body.branch !== undefined && body.branch !== null && !isValidObjectId(body.branch)) {
-    errors.push('Invalid branch ID');
-  }
-
   return errors;
 };
 
@@ -86,10 +78,6 @@ export const validateCategoryQuery = (query) => {
 
   if (query.status && !Object.values(CATEGORY_STATUS).includes(query.status)) {
     errors.push('Invalid status filter');
-  }
-
-  if (query.branch && query.branch !== 'global' && !isValidObjectId(query.branch)) {
-    errors.push('Invalid branch filter');
   }
 
   return errors;

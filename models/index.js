@@ -16,7 +16,6 @@ export { default as RentalTimeline } from './RentalTimeline.js';
 export { default as Invoice } from './Invoice.js';
 export { default as Payment } from './Payment.js';
 export { default as Maintenance } from './Maintenance.js';
-export { default as Transfer } from './Transfer.js';
 export { default as Notification } from './Notification.js';
 export { default as Attendance } from './Attendance.js';
 export { default as Leave } from './Leave.js';

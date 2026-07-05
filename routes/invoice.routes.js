@@ -6,6 +6,7 @@ import * as invoiceController from '../controllers/invoiceController.js';
 import {
   validateInvoiceListQuery,
   validateUpdateInvoice,
+  validateRecordInvoicePayment,
 } from '../validators/invoiceValidator.js';
 
 const router = Router();
@@ -39,6 +40,12 @@ router.patch(
   authorize(...invoiceRoles),
   validateBody(validateUpdateInvoice),
   invoiceController.update,
+);
+router.post(
+  '/:id/payments',
+  authorize(...invoiceRoles),
+  validateBody(validateRecordInvoicePayment),
+  invoiceController.recordPayment,
 );
 router.post(
   '/:id/finalize',
