@@ -40,6 +40,15 @@ const guarantorSchema = new mongoose.Schema(
     },
     address: addressSchema,
     idProof: idProofSchema,
+    documents: [
+      {
+        name: { type: String, trim: true, maxlength: 150 },
+        url: { type: String, trim: true },
+        publicId: { type: String, trim: true },
+        mimeType: { type: String, trim: true },
+        uploadedAt: { type: Date, default: Date.now },
+      },
+    ],
     isPrimary: { type: Boolean, default: false },
     notes: { type: String, trim: true, maxlength: 1000 },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -61,6 +70,7 @@ guarantorSchema.methods.toPublicJSON = function toPublicJSON() {
     relationship: this.relationship,
     address: this.address,
     idProof: this.idProof,
+    documents: this.documents,
     isPrimary: this.isPrimary,
     notes: this.notes,
     createdAt: this.createdAt,

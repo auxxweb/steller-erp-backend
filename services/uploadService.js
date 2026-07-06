@@ -134,6 +134,25 @@ export const uploadUserDocuments = (files, actor, { branchId } = {}) =>
     tags: branchId ? [`branch:${branchId}`] : [],
   });
 
+export const uploadGuarantorDocumentFiles = (files, actor, { branchId, customerId, guarantorId } = {}) =>
+  uploadForResource({
+    files,
+    resource: UPLOAD_RESOURCE.CUSTOMER,
+    actor,
+    branchId,
+    subfolder:
+      customerId && guarantorId
+        ? `docs/${customerId}/guarantors/${guarantorId}`
+        : customerId
+          ? `docs/${customerId}/guarantors`
+          : 'docs/guarantors',
+    resourceType: 'auto',
+    tags: [
+      ...(customerId ? [`customer:${customerId}`] : []),
+      ...(guarantorId ? [`guarantor:${guarantorId}`] : []),
+    ],
+  });
+
 export const uploadMaintenanceImages = (files, actor, { branchId, maintenanceId } = {}) =>
   uploadForResource({
     files,

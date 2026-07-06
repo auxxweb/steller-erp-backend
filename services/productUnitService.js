@@ -7,7 +7,7 @@ import {
   ROLES,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
-import { generateUnitQr } from '../utils/qrcode.js';
+import { buildUnitQrPayload, generateUnitQr } from '../utils/qrcode.js';
 import { syncProductUnitCounts } from '../utils/productInventory.js';
 import { logProductHistory, listProductHistory } from './productHistoryService.js';
 import { getProductById } from './productService.js';
@@ -41,21 +41,33 @@ export const getUnitById = async (id, actor) => {
 };
 
 export const lookupUnit = async ({ serialNumber, qrPayload, unitId }, actor) => {
-  let unit;
+  const findOne = (filter) => ProductUnit.findOne(filter).populate(UNIT_POPULATE);
 
   if (unitId) {
-    unit = await ProductUnit.findById(unitId).populate(UNIT_POPULATE);
-  } else if (qrPayload) {
-    unit = await ProductUnit.findOne({ qrPayload }).populate(UNIT_POPULATE);
-  } else if (serialNumber) {
-    unit = await ProductUnit.findOne({ serialNumber: serialNumber.trim() }).populate(UNIT_POPULATE);
-  } else {
+    const byId = await ProductUnit.findById(unitId).populate(UNIT_POPULATE);
+    if (byId) return byId;
+  }
+
+  const candidates = new Set();
+  if (qrPayload?.trim()) candidates.add(qrPayload.trim());
+  if (serialNumber?.trim()) candidates.add(serialNumber.trim());
+
+  for (const value of candidates) {
+    const byQrPayload = await findOne({ qrPayload: value });
+    if (byQrPayload) return byQrPayload;
+
+    const bySerial = await findOne({ serialNumber: value });
+    if (bySerial) return bySerial;
+
+    const byAssetTag = await findOne({ assetTag: value.toUpperCase() });
+    if (byAssetTag) return byAssetTag;
+  }
+
+  if (!unitId && candidates.size === 0) {
     throw new AppError('Provide unitId, serialNumber, or qrPayload', 400);
   }
 
-  if (!unit) throw new AppError('Product unit not found', 404);
-
-  return unit;
+  throw new AppError('Product unit not found', 404);
 };
 
 export const listUnitsForProduct = async (productId, actor, query = {}) => {
@@ -282,8 +294,9 @@ export const updateUnitLocation = async (unitId, location, actor) => {
 
 export const getUnitQr = async (unitId, actor) => {
   const unit = await getUnitById(unitId, actor);
+  const expectedPayload = buildUnitQrPayload(unit);
 
-  if (unit.qrCode && unit.qrPayload) {
+  if (unit.qrCode && unit.qrPayload === expectedPayload) {
     return {
       unitId: unit._id,
       serialNumber: unit.serialNumber,

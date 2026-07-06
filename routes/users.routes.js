@@ -55,7 +55,7 @@ router.post(
 
 router.get(
   '/:userId/password',
-  authorize(ROLES.SUPER_ADMIN),
+  authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN),
   viewPassword,
 );
 

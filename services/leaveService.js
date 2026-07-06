@@ -107,22 +107,13 @@ const notifyLeaveRequest = async (leave, applicant) => {
   const body = `${applicant.name} requested ${leave.type} leave (${leave.totalDays} day(s))`;
 
   if (applicant.role === ROLES.BRANCH_ADMIN) {
-    const superAdmins = await User.find({
-      role: ROLES.SUPER_ADMIN,
-      status: USER_STATUS.ACTIVE,
-    })
-      .select('_id')
-      .lean();
-
-    if (superAdmins.length) {
-      await createNotifications({
-        userIds: superAdmins.map((u) => u._id),
-        type: NOTIFICATION_TYPE.LEAVE,
-        title: `${title} (branch admin)`,
-        body,
-        data: { leaveId: leave._id.toString(), path: '/admin/leaves' },
-      });
-    }
+    await createNotifications({
+      includeBranchStaff: false,
+      type: NOTIFICATION_TYPE.LEAVE,
+      title: `${title} (branch admin)`,
+      body,
+      data: { leaveId: leave._id.toString(), path: '/admin/leaves' },
+    });
     return;
   }
 
@@ -134,23 +125,6 @@ const notifyLeaveRequest = async (leave, applicant) => {
     body,
     data: { leaveId: leave._id.toString(), path: '/branch/leaves' },
   });
-
-  const superAdmins = await User.find({
-    role: ROLES.SUPER_ADMIN,
-    status: USER_STATUS.ACTIVE,
-  })
-    .select('_id')
-    .lean();
-
-  if (superAdmins.length) {
-    await createNotifications({
-      userIds: superAdmins.map((u) => u._id),
-      type: NOTIFICATION_TYPE.LEAVE,
-      title,
-      body,
-      data: { leaveId: leave._id.toString(), path: '/admin/leaves' },
-    });
-  }
 };
 
 export const applyLeave = async (actor, payload) => {
@@ -253,6 +227,8 @@ export const approveLeave = async (actor, leaveId) => {
   await createNotifications({
     userIds: [leave.user],
     branchId: leave.branch,
+    includeBranchStaff: false,
+    includeSuperAdmins: false,
     type: NOTIFICATION_TYPE.LEAVE,
     title: 'Leave approved',
     body: `Your leave request (${leave.type}) was approved.`,
@@ -286,6 +262,8 @@ export const rejectLeave = async (actor, leaveId, rejectionReason = '') => {
   await createNotifications({
     userIds: [leave.user],
     branchId: leave.branch,
+    includeBranchStaff: false,
+    includeSuperAdmins: false,
     type: NOTIFICATION_TYPE.LEAVE,
     title: 'Leave rejected',
     body: leave.rejectionReason,

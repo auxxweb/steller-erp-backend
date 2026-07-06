@@ -16,6 +16,7 @@ export const notifyRentalEvent = async ({
   return createNotifications({
     userIds: [...new Set(userIds.map((id) => id.toString()))],
     branchId,
+    includeBranchStaff: true,
     type: NOTIFICATION_TYPE.RENTAL,
     title,
     body,

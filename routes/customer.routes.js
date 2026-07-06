@@ -21,6 +21,7 @@ import {
   getGuarantor,
   updateGuarantor,
   removeGuarantor,
+  uploadGuarantorDocuments,
 } from '../controllers/customerController.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { validateBody, validateQuery } from '../middleware/validate.js';
@@ -70,6 +71,12 @@ router.post('/:id/id-proofs/:proofId/verify', customerWrite, verifyIdProof);
 
 router.get('/:id/guarantors', customerRead, listGuarantors);
 router.post('/:id/guarantors', customerWrite, validateBody(validateCreateGuarantor), createGuarantor);
+router.post(
+  '/:id/guarantors/:guarantorId/documents/upload',
+  customerWrite,
+  ...uploadDocuments('documents', 5),
+  uploadGuarantorDocuments,
+);
 router.get('/:id/guarantors/:guarantorId', customerRead, getGuarantor);
 router.patch(
   '/:id/guarantors/:guarantorId',

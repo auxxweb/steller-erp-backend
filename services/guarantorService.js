@@ -1,5 +1,6 @@
 import Guarantor from '../models/Guarantor.js';
 import AppError from '../utils/AppError.js';
+import { uploadGuarantorDocumentFiles } from './uploadService.js';
 import { getCustomerById } from './customerService.js';
 
 const formatGuarantor = (doc) => doc.toPublicJSON();
@@ -59,7 +60,23 @@ export const updateGuarantor = async (customerId, guarantorId, payload, actor) =
   if (payload.email !== undefined) guarantor.email = payload.email?.toLowerCase().trim();
   if (payload.relationship !== undefined) guarantor.relationship = payload.relationship?.trim();
   if (payload.address !== undefined) guarantor.address = payload.address;
-  if (payload.idProof !== undefined) guarantor.idProof = payload.idProof;
+  if (payload.idProof !== undefined) {
+    guarantor.idProof = payload.idProof
+      ? {
+          ...(guarantor.idProof?.toObject?.() || guarantor.idProof || {}),
+          ...payload.idProof,
+        }
+      : undefined;
+  }
+  if (payload.documents !== undefined) {
+    guarantor.documents = (payload.documents || []).map((d) => ({
+      name: d.name || 'document',
+      url: d.url,
+      publicId: d.publicId,
+      mimeType: d.mimeType,
+      uploadedAt: d.uploadedAt ? new Date(d.uploadedAt) : new Date(),
+    }));
+  }
   if (payload.isPrimary !== undefined) guarantor.isPrimary = payload.isPrimary;
   if (payload.notes !== undefined) guarantor.notes = payload.notes?.trim();
 
@@ -71,4 +88,41 @@ export const deleteGuarantor = async (customerId, guarantorId, actor) => {
   const guarantor = await getGuarantorById(customerId, guarantorId, actor);
   await Guarantor.findByIdAndDelete(guarantor._id);
   return formatGuarantor(guarantor);
+};
+
+export const uploadGuarantorDocuments = async (customerId, guarantorId, files, meta, actor) => {
+  const guarantor = await getGuarantorById(customerId, guarantorId, actor);
+  const uploadResult = await uploadGuarantorDocumentFiles(files, actor, {
+    branchId: guarantor.branch,
+    customerId: guarantor.customer,
+    guarantorId: guarantor._id,
+  });
+
+  const newDocs = uploadResult.uploaded.map((file, i) => ({
+    name: meta.name || files[i]?.originalname || 'Guarantor document',
+    url: file.url,
+    publicId: file.publicId,
+    mimeType: file.mimeType || files[i]?.mimetype,
+    uploadedAt: new Date(),
+  }));
+
+  if (!guarantor.documents) guarantor.documents = [];
+  guarantor.documents.push(...newDocs);
+
+  if (meta.type && meta.number?.trim()) {
+    guarantor.idProof = {
+      ...(guarantor.idProof?.toObject?.() || guarantor.idProof || {}),
+      type: meta.type,
+      number: meta.number.trim(),
+      documentUrl: newDocs[0]?.url || guarantor.idProof?.documentUrl,
+    };
+  } else if (newDocs[0]?.url && !guarantor.idProof?.documentUrl) {
+    guarantor.idProof = {
+      ...(guarantor.idProof?.toObject?.() || guarantor.idProof || {}),
+      documentUrl: newDocs[0].url,
+    };
+  }
+
+  await guarantor.save();
+  return { guarantor, uploaded: newDocs, failed: uploadResult.failed };
 };

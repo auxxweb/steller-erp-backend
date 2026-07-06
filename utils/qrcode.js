@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import sharp from 'sharp';
 import env from '../config/env.js';
 
 /**
@@ -26,7 +27,7 @@ export const generateQrDataUrl = async (payload, options = {}) => {
  * Uses existing qrPayload when set (e.g. asset id STLR-CAM-001).
  */
 export const generateUnitQr = async (unit, options = {}) => {
-  const payload = options.payload || unit.qrPayload || buildUnitQrPayload(unit);
+  const payload = options.payload || buildUnitQrPayload(unit);
   const dataUrl = await generateQrDataUrl(payload, options);
   const scanUrl = `${env.appUrl}/scan/unit/${unit._id}`;
 
@@ -57,6 +58,56 @@ export const generateQrBuffer = async (payload, options = {}) => {
     color: { dark: '#0a0a0a', light: '#ffffff' },
     type: 'png',
   });
+};
+
+const escapeXml = (value) =>
+  String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+/**
+ * QR PNG with serial label centered below the code (for print / ZIP export).
+ */
+export const generateQrLabelBuffer = async (payload, label, options = {}) => {
+  const qrSize = options.width || 280;
+  const padding = 16;
+  const labelHeight = 40;
+  const width = qrSize + padding * 2;
+  const height = qrSize + padding * 2 + labelHeight;
+  const serial = String(label || '').trim() || '—';
+  const fontSize = serial.length > 24 ? 10 : serial.length > 18 ? 12 : 14;
+
+  const qrBuffer = await generateQrBuffer(payload, { width: qrSize, margin: 1 });
+
+  const labelSvg = Buffer.from(
+    `<svg width="${width}" height="${labelHeight}" xmlns="http://www.w3.org/2000/svg">
+      <text
+        x="50%"
+        y="26"
+        text-anchor="middle"
+        font-family="ui-monospace, Menlo, Consolas, monospace"
+        font-size="${fontSize}"
+        fill="#0a0a0a"
+      >${escapeXml(serial)}</text>
+    </svg>`,
+  );
+
+  return sharp({
+    create: {
+      width,
+      height,
+      channels: 4,
+      background: { r: 255, g: 255, b: 255, alpha: 1 },
+    },
+  })
+    .composite([
+      { input: qrBuffer, top: padding, left: padding },
+      { input: labelSvg, top: qrSize + padding * 2, left: 0 },
+    ])
+    .png()
+    .toBuffer();
 };
 
 export default generateUnitQr;

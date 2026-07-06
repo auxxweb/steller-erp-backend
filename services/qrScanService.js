@@ -94,11 +94,15 @@ export const verifyQrScan = async (scannedValue, actor) => {
   const allowedActions = getAllowedActions(unit);
 
   const expectedPayload = buildUnitQrPayload(unit);
+  const trimmed = scannedValue?.trim() || '';
+  const parsed = parseQrPayload(trimmed);
   const payloadMatch =
-    !scannedValue ||
-    scannedValue.trim() === unit.qrPayload ||
-    scannedValue.trim() === expectedPayload ||
-    parseQrPayload(scannedValue).unitId === unit._id.toString();
+    !trimmed ||
+    trimmed === unit.qrPayload ||
+    trimmed === unit.serialNumber ||
+    trimmed === unit.assetTag ||
+    trimmed === expectedPayload ||
+    parsed.unitId === unit._id.toString();
 
   return {
     valid: true,
@@ -206,7 +210,8 @@ export const executeQrScan = async (scannedValue, action, actor, options = {}) =
  */
 export const ensureUnitQr = async (unitId, actor) => {
   const unit = await getUnitById(unitId, actor);
-  if (unit.qrCode && unit.qrPayload) {
+  const expectedPayload = buildUnitQrPayload(unit);
+  if (unit.qrCode && unit.qrPayload === expectedPayload) {
     return {
       unitId: unit._id,
       payload: unit.qrPayload,

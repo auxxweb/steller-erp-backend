@@ -16,10 +16,14 @@ import {
   assertEmployeeInvoiceAccess,
 } from '../utils/employeeScope.js';
 import { generateDocumentNumber } from '../utils/documentNumber.js';
-import { recalculateInvoiceAmounts, hasRecordedPayments } from '../utils/invoiceCalculations.js';
+import { recalculateInvoiceAmounts, sumInvoicePayments, hasRecordedPayments } from '../utils/invoiceCalculations.js';
 import {
   resolveSubtotalOverride,
   syncRentalAmountsFromInvoice,
+  buildInvoiceLineItemsFromRental,
+  seedInvoiceAmountOverrides,
+  repairInvoiceFromRental,
+  resolveInvoiceAmountsForDisplay,
 } from '../utils/invoiceRentalSync.js';
 import { assertCanEditBillAmount } from '../utils/invoicePermissions.js';
 import { resolveInvoiceDateRange } from '../utils/invoiceDateFilters.js';
@@ -66,23 +70,39 @@ const buildCustomerSnapshot = (customer) => ({
   gstin: customer?.gstin || '',
 });
 
-const buildLineItemsFromRental = (items, taxRate) =>
-  items.map((item) => {
-    const productName = item.product?.name || 'Rental item';
-    const serialLabel =
-      item.productUnit && typeof item.productUnit === 'object'
-        ? item.productUnit.serialNumber
-        : null;
-    return {
-      description: serialLabel ? `${productName} (${serialLabel})` : productName,
-      product: item.product?._id || item.product,
-      rentalItem: item._id,
-      quantity: item.quantity,
-      unitPrice: item.unitRate,
-      taxRate,
-      lineTotal: item.lineTotal,
-    };
-  });
+const buildLineItemsFromRental = buildInvoiceLineItemsFromRental;
+
+/** Recompute totals from line items, adjustments, and payment history. */
+const reconcileInvoiceAmounts = (invoice, overrides = {}) => {
+  const amountPaid = sumInvoicePayments(invoice);
+  return applyAmountsToInvoice(invoice, { ...overrides, amountPaid });
+};
+
+const persistReconciledInvoice = async (invoice) => {
+  reconcileInvoiceAmounts(invoice);
+  syncInvoiceStatusFromAmounts(invoice);
+  await invoice.save();
+  if (invoice.rental) {
+    await syncRentalAmountsFromInvoice(invoice.rental, invoice);
+  }
+  return invoice;
+};
+
+const maybePersistInvoiceRepair = async (invoice, rental) => {
+  if (!rental || (Number(invoice.amounts?.total) || 0) > 0) return invoice;
+
+  const items = await RentalItem.find({ rental: rental._id || rental })
+    .populate('product', 'name sku')
+    .populate('productUnit', 'serialNumber');
+
+  if (!repairInvoiceFromRental(invoice, rental, items)) {
+    await persistReconciledInvoice(invoice);
+    return invoice;
+  }
+
+  await persistReconciledInvoice(invoice);
+  return invoice;
+};
 
 const applyAmountsToInvoice = (invoice, overrides = {}) => {
   const subtotalOverride = resolveSubtotalOverride(invoice, overrides);
@@ -117,7 +137,14 @@ const applyAmountsToInvoice = (invoice, overrides = {}) => {
   return invoice;
 };
 
-const LOCKED_EDIT_ROLES = [ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE];
+const assertInvoiceEditable = (invoice) => {
+  if (invoice.status === INVOICE_STATUS.VOID) {
+    throw new AppError('Cannot edit a void invoice', 400);
+  }
+  if (invoice.isLocked) {
+    throw new AppError('Invoice is closed and cannot be edited', 400);
+  }
+};
 
 const syncInvoiceStatusFromAmounts = (invoice) => {
   if (invoice.status === INVOICE_STATUS.VOID) return;
@@ -126,22 +153,19 @@ const syncInvoiceStatusFromAmounts = (invoice) => {
   const total = invoice.amounts?.total ?? 0;
   const collected = (invoice.amounts?.advanceAmount ?? 0) + (invoice.amounts?.amountPaid ?? 0);
 
-  if (balance <= 0) {
+  if (balance <= 0 && total > 0) {
     invoice.status = INVOICE_STATUS.PAID;
     if (!invoice.paidAt) invoice.paidAt = new Date();
-  } else if (collected > 0 && balance < total) {
+  } else if (balance <= 0 && total <= 0 && !invoice.isLocked) {
+    invoice.status = INVOICE_STATUS.DRAFT;
+    invoice.paidAt = undefined;
+  } else if (collected > 0 && balance > 0 && balance < total) {
     invoice.status = INVOICE_STATUS.PARTIALLY_PAID;
+  } else if (balance > 0 && collected === 0 && !invoice.isLocked) {
+    invoice.status = INVOICE_STATUS.DRAFT;
+    invoice.paidAt = undefined;
   } else if (invoice.isLocked) {
     invoice.status = INVOICE_STATUS.ISSUED;
-  }
-};
-
-const assertInvoiceEditable = (invoice, actor) => {
-  if (invoice.status === INVOICE_STATUS.VOID) {
-    throw new AppError('Cannot edit a void invoice', 400);
-  }
-  if (invoice.isLocked && !LOCKED_EDIT_ROLES.includes(actor.role)) {
-    throw new AppError('Invoice is closed — contact an admin to edit', 400);
   }
 };
 
@@ -176,8 +200,45 @@ export const listInvoices = async (actor, query = {}) => {
     Invoice.countDocuments(filter),
   ]);
 
+  const zeroTotalRentalIds = invoices
+    .filter((inv) => (Number(inv.amounts?.total) || 0) <= 0 && inv.rental)
+    .map((inv) => inv.rental._id || inv.rental);
+
+  const rentalsById = new Map();
+  const rentalItemsByRental = new Map();
+
+  if (zeroTotalRentalIds.length > 0) {
+    const [rentals, rentalItems] = await Promise.all([
+      Rental.find({ _id: { $in: zeroTotalRentalIds } }).select('amounts taxRate').lean(),
+      RentalItem.find({ rental: { $in: zeroTotalRentalIds } })
+        .populate('product', 'name sku')
+        .populate('productUnit', 'serialNumber')
+        .lean(),
+    ]);
+    rentals.forEach((r) => rentalsById.set(r._id.toString(), r));
+    rentalItems.forEach((item) => {
+      const key = item.rental.toString();
+      if (!rentalItemsByRental.has(key)) rentalItemsByRental.set(key, []);
+      rentalItemsByRental.get(key).push(item);
+    });
+  }
+
   return {
-    invoices: invoices.map((i) => i.toPublicJSON()),
+    invoices: invoices.map((invoice) => {
+      const json = invoice.toPublicJSON();
+      if ((Number(json.amounts?.total) || 0) > 0 || !invoice.rental) return json;
+
+      const rentalId = (invoice.rental._id || invoice.rental).toString();
+      const rental = rentalsById.get(rentalId);
+      if (!rental) return json;
+
+      json.amounts = resolveInvoiceAmountsForDisplay(
+        invoice,
+        rental,
+        rentalItemsByRental.get(rentalId) || [],
+      );
+      return json;
+    }),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   };
 };
@@ -190,6 +251,14 @@ export const getInvoiceById = async (id, actor) => {
     throw new AppError('Access denied', 403);
   }
   assertEmployeeInvoiceAccess(invoice, actor);
+
+  if (invoice.rental) {
+    const rental = await Rental.findById(invoice.rental._id || invoice.rental);
+    if (rental) await maybePersistInvoiceRepair(invoice, rental);
+  } else {
+    await persistReconciledInvoice(invoice);
+  }
+
   return invoice;
 };
 
@@ -212,7 +281,10 @@ export const createOrGetDraftInvoiceFromRental = async (rentalId, actor) => {
 
   if (rental.invoice) {
     const existing = await Invoice.findById(rental.invoice).populate(POPULATE);
-    if (existing) return existing;
+    if (existing) {
+      await maybePersistInvoiceRepair(existing, rental);
+      return existing;
+    }
   }
 
   return buildDraftInvoiceForRental(rental, actor);
@@ -229,9 +301,9 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
   const branchCode = branch?.code || 'BR';
   const gstRate = rental.taxRate ?? branch?.settings?.taxRate ?? 18;
   const lineItems = buildLineItemsFromRental(items, gstRate);
+  const amountSeed = seedInvoiceAmountOverrides(rental, lineItems);
 
   const advanceAmount = rental.amounts?.deposit ?? 0;
-  const amountPaid = rental.amounts?.amountPaid ?? 0;
 
   return runWorkflowTransaction(async (session) => {
     const opts = session ? { session } : {};
@@ -255,11 +327,12 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
       businessSnapshot: buildBusinessSnapshot(branch),
       lineItems,
       amounts: {
+        ...amountSeed,
         discount: rental.amounts?.discount ?? 0,
         lateFee: rental.amounts?.lateFee ?? 0,
         damageFee: rental.amounts?.damageFee ?? 0,
         advanceAmount,
-        amountPaid,
+        amountPaid: 0,
         gstEnabled: true,
         gstRate,
       },
@@ -296,7 +369,7 @@ export const generateInvoiceFromRental = async (rentalId, actor, options = {}) =
 
 export const updateInvoice = async (id, actor, payload) => {
   const invoice = await getInvoiceById(id, actor);
-  assertInvoiceEditable(invoice, actor);
+  assertInvoiceEditable(invoice);
 
   if (hasRecordedPayments(invoice)) {
     if (payload.amounts?.subtotal !== undefined) {
@@ -350,7 +423,7 @@ export const updateInvoice = async (id, actor, payload) => {
   if (amountOverrides.gstEnabled !== undefined) {
     amountOverrides.gstEnabled = Boolean(amountOverrides.gstEnabled);
   }
-  applyAmountsToInvoice(invoice, amountOverrides);
+  reconcileInvoiceAmounts(invoice, amountOverrides);
   syncInvoiceStatusFromAmounts(invoice);
 
   if (invoice.payment?.type === INVOICE_PAYMENT_TYPE.SPLIT) {
@@ -384,7 +457,14 @@ export const recordInvoicePayment = async (id, actor, payload) => {
     throw new AppError('Payment amount must be greater than zero', 400);
   }
 
+  reconcileInvoiceAmounts(invoice);
   const balance = invoice.amounts?.balanceDue ?? 0;
+  if (balance <= 0) {
+    throw new AppError(
+      'No balance due on this bill. Save bill changes first, or the advance may already cover the full amount.',
+      400,
+    );
+  }
   if (amount > balance + 0.01) {
     throw new AppError(`Payment exceeds balance due (₹${balance})`, 400);
   }
@@ -408,9 +488,7 @@ export const recordInvoicePayment = async (id, actor, payload) => {
     recordedBy: actor._id,
   });
 
-  applyAmountsToInvoice(invoice, {
-    amountPaid: (invoice.amounts?.amountPaid ?? 0) + amount,
-  });
+  reconcileInvoiceAmounts(invoice);
   syncInvoiceStatusFromAmounts(invoice);
 
   await invoice.save();
@@ -438,18 +516,27 @@ export const finalizeInvoice = async (id, actor) => {
   const invoice = await getInvoiceById(id, actor);
   if (invoice.isLocked) return invoice;
 
-  applyAmountsToInvoice(invoice);
+  reconcileInvoiceAmounts(invoice);
 
   const balance = invoice.amounts?.balanceDue ?? 0;
+  if (balance > 0) {
+    throw new AppError(
+      `Cannot close job while balance is due (₹${balance}). Record payment first.`,
+      400,
+    );
+  }
+
   invoice.isLocked = true;
   invoice.lockedAt = new Date();
   invoice.lockedBy = actor._id;
 
   if (invoice.isCredit && balance > 0) {
     invoice.status = INVOICE_STATUS.ISSUED;
-  } else if (balance <= 0) {
+  } else if (balance <= 0 && (invoice.amounts?.total ?? 0) > 0) {
     invoice.status = INVOICE_STATUS.PAID;
     invoice.paidAt = new Date();
+  } else if (balance <= 0) {
+    invoice.status = INVOICE_STATUS.DRAFT;
   } else if ((invoice.amounts?.advanceAmount ?? 0) + (invoice.amounts?.amountPaid ?? 0) > 0) {
     invoice.status = INVOICE_STATUS.PARTIALLY_PAID;
   } else {

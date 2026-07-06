@@ -40,35 +40,42 @@ export const parseInventoryTsv = (content) => {
 
   const rows = [];
   for (let i = start; i < lines.length; i += 1) {
-    const parts = lines[i].split('\t');
-    if (parts.length < 8) continue;
+    const parts = lines[i].split('\t').map((p) => p.trim());
+    if (parts.length < 6) continue;
 
-    const [
-      id,
-      qrCode,
-      productName,
-      category,
-      brand,
-      modelNumber,
-      serialNumber,
-      rentalPrice,
-    ] = parts;
+    let id;
+    let qrCode;
+    let productName;
+    let category;
+    let brand;
+    let modelNumber;
+    let manufacturerSerial;
+    let rentalPrice;
+
+    if (parts.length >= 8) {
+      [id, qrCode, productName, category, brand, modelNumber, manufacturerSerial, rentalPrice] =
+        parts;
+    } else {
+      [id, productName, category, brand, modelNumber, rentalPrice] = parts;
+      qrCode = id;
+      manufacturerSerial = '';
+    }
 
     const unitCode = normalizeAssetId(qrCode || id);
-    const manufacturerSerial = String(serialNumber).trim();
+    const mfgSerial = String(manufacturerSerial || '').trim();
 
     rows.push({
       id: unitCode,
       qrCode: unitCode,
       unitCode,
-      manufacturerSerial,
+      manufacturerSerial: mfgSerial,
       productName: productName.trim(),
       category: normalizeCategoryName(category),
       brand: brand.trim(),
       modelNumber: modelNumber.trim(),
       /** @deprecated use unitCode — kept for callers expecting serialNumber column */
-      serialNumber: manufacturerSerial,
-      rentalPrice: Number(rentalPrice) || 0,
+      serialNumber: mfgSerial,
+      rentalPrice: Number(String(rentalPrice).replace(/[^\d.]/g, '')) || 0,
       rowIndex: i,
     });
   }

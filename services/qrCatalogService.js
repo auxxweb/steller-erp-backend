@@ -3,7 +3,7 @@ import { PassThrough } from 'stream';
 import ProductUnit from '../models/ProductUnit.js';
 import Category from '../models/Category.js';
 import AppError from '../utils/AppError.js';
-import { generateQrBuffer, generateUnitQr } from '../utils/qrcode.js';
+import { buildUnitQrPayload, generateQrLabelBuffer } from '../utils/qrcode.js';
 
 const UNIT_POPULATE = [
   { path: 'product', select: 'name sku specs category', populate: { path: 'category', select: 'name slug' } },
@@ -78,10 +78,23 @@ export const getCatalogUnit = async (unitId) => {
   return formatCatalogUnit(unit);
 };
 
-const resolveQrPayload = (unit) => {
-  if (unit.serialNumber?.trim()) return unit.serialNumber.trim();
-  if (unit.qrPayload) return unit.qrPayload;
-  throw new AppError('Unit has no serial number or QR payload', 404);
+const resolveQrPayload = (unit) => buildUnitQrPayload(unit);
+
+const resolveZipPath = (unit, usedPaths) => {
+  const category = sanitizeFilename(unit.product?.category?.name || 'Uncategorized');
+  const product = sanitizeFilename(unit.product?.name || 'Unknown product');
+  const label = sanitizeFilename(
+    unit.serialNumber?.trim() || unit.assetTag?.trim() || String(unit._id),
+  );
+
+  let zipPath = `${category}/${product}/${label}.png`;
+  let n = 1;
+  while (usedPaths.has(zipPath)) {
+    zipPath = `${category}/${product}/${label}-${n}.png`;
+    n += 1;
+  }
+  usedPaths.add(zipPath);
+  return zipPath;
 };
 
 export const getUnitQrImage = async (unitId) => {
@@ -89,8 +102,10 @@ export const getUnitQrImage = async (unitId) => {
   if (!unit) throw new AppError('Product unit not found', 404);
 
   const payload = resolveQrPayload(unit);
-  const buffer = await generateQrBuffer(payload);
-  const filename = `${sanitizeFilename(payload)}.png`;
+  const label =
+    unit.serialNumber?.trim() || unit.assetTag?.trim() || unit._id.toString();
+  const buffer = await generateQrLabelBuffer(payload, label);
+  const filename = `${sanitizeFilename(label)}.png`;
 
   return { buffer, filename, payload };
 };
@@ -110,16 +125,28 @@ export const buildBulkQrZip = async (query = {}) => {
   }
 
   const units = await ProductUnit.find(filter)
-    .select('qrPayload serialNumber assetTag product')
-    .populate({ path: 'product', select: 'name sku' })
-    .sort({ qrPayload: 1 });
+    .populate({
+      path: 'product',
+      select: 'name sku category',
+      populate: { path: 'category', select: 'name slug' },
+    })
+    .sort({ serialNumber: 1 });
 
   if (units.length === 0) {
     throw new AppError('No units match the selected filters', 404);
   }
 
-  const maxUnits = Math.min(Number(query.max) || 500, 500);
-  const slice = units.slice(0, maxUnits);
+  const maxUnits = Math.min(Number(query.max) || 5000, 5000);
+  const sorted = [...units].sort((a, b) => {
+    const catA = a.product?.category?.name || 'Uncategorized';
+    const catB = b.product?.category?.name || 'Uncategorized';
+    if (catA !== catB) return catA.localeCompare(catB);
+    const prodA = a.product?.name || '';
+    const prodB = b.product?.name || '';
+    if (prodA !== prodB) return prodA.localeCompare(prodB);
+    return String(a.serialNumber || '').localeCompare(String(b.serialNumber || ''));
+  });
+  const slice = sorted.slice(0, maxUnits);
 
   return new Promise((resolve, reject) => {
     const archive = new ZipArchive({ zlib: { level: 9 } });
@@ -134,34 +161,36 @@ export const buildBulkQrZip = async (query = {}) => {
     archive.pipe(stream);
 
     (async () => {
-      const usedNames = new Set();
+      const usedPaths = new Set();
+      const manifestUnits = [];
+
       for (const unit of slice) {
-        const payload = unit.serialNumber?.trim() || unit.qrPayload || unit.assetTag;
-        if (!payload) continue;
+        const payload = resolveQrPayload(unit);
+        const zipPath = resolveZipPath(unit, usedPaths);
+        const label =
+          unit.serialNumber?.trim() || unit.assetTag?.trim() || unit._id.toString();
+        const buffer = await generateQrLabelBuffer(payload, label);
+        archive.append(buffer, { name: zipPath });
 
-        let baseName = sanitizeFilename(payload);
-        let fileName = `${baseName}.png`;
-        let n = 1;
-        while (usedNames.has(fileName)) {
-          fileName = `${baseName}-${n}.png`;
-          n += 1;
-        }
-        usedNames.add(fileName);
-
-        const buffer = await generateQrBuffer(payload);
-        archive.append(buffer, { name: fileName });
+        manifestUnits.push({
+          path: zipPath,
+          scanPayload: payload,
+          unitId: unit._id.toString(),
+          serialNumber: unit.serialNumber,
+          assetTag: unit.assetTag,
+          category: unit.product?.category?.name,
+          product: unit.product?.name,
+        });
       }
 
       archive.append(
         JSON.stringify(
           {
             generatedAt: new Date().toISOString(),
-            count: slice.length,
-            units: slice.map((u) => ({
-              qrPayload: u.qrPayload,
-              serialNumber: u.serialNumber,
-              product: u.product?.name,
-            })),
+            count: manifestUnits.length,
+            structure: 'category/product/{serial}.png',
+            scanPayloadFormat: 'stellar://unit/{unitId}',
+            units: manifestUnits,
           },
           null,
           2,

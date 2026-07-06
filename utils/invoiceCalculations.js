@@ -45,3 +45,9 @@ export const recalculateInvoiceAmounts = ({
 };
 
 export const hasRecordedPayments = (invoice) => (invoice.payments || []).length > 0;
+
+export const sumInvoicePayments = (invoice) =>
+  (invoice?.payments || []).reduce(
+    (sum, payment) => sum + (Math.max(0, Number(payment.amount) || 0)),
+    0,
+  );

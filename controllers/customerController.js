@@ -255,3 +255,27 @@ export const removeGuarantor = asyncHandler(async (req, res) => {
     data: { guarantor },
   });
 });
+
+export const uploadGuarantorDocuments = asyncHandler(async (req, res) => {
+  const result = await guarantorService.uploadGuarantorDocuments(
+    req.params.id,
+    req.params.guarantorId,
+    req.files,
+    {
+      type: req.body.type,
+      number: req.body.number,
+      name: req.body.name,
+    },
+    req.user,
+  );
+
+  res.status(201).json({
+    success: true,
+    message: 'Guarantor documents uploaded',
+    data: {
+      guarantor: result.guarantor.toPublicJSON(),
+      uploaded: result.uploaded,
+      failed: result.failed,
+    },
+  });
+});

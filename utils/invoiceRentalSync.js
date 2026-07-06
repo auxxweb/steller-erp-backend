@@ -1,7 +1,117 @@
 import Rental from '../models/Rental.js';
 import { INVOICE_STATUS } from '../models/constants/enums.js';
+import { recalculateInvoiceAmounts } from './invoiceCalculations.js';
 
 const NON_BILLABLE_INVOICE_STATUSES = [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED];
+
+/** Pre-tax bill line amount from a rental item. */
+export const rentalItemBillAmount = (item) => {
+  const lineSubtotal = Number(item?.lineSubtotal) || 0;
+  if (lineSubtotal > 0) return lineSubtotal;
+
+  const lineTotal = Number(item?.lineTotal) || 0;
+  const lineTax = Number(item?.lineTax) || 0;
+  if (lineTotal > 0) return Math.max(0, lineTotal - lineTax);
+
+  const unitRate = Number(item?.unitRate) || 0;
+  const qty = Math.max(1, Number(item?.quantity) || 1);
+  return unitRate * qty;
+};
+
+export const buildInvoiceLineItemsFromRental = (items, taxRate) =>
+  (items || []).map((item) => {
+    const productName = item.product?.name || 'Rental item';
+    const serialLabel =
+      item.productUnit && typeof item.productUnit === 'object'
+        ? item.productUnit.serialNumber
+        : null;
+    const billAmount = rentalItemBillAmount(item);
+
+    return {
+      description: serialLabel ? `${productName} (${serialLabel})` : productName,
+      product: item.product?._id || item.product,
+      rentalItem: item._id,
+      quantity: item.quantity ?? 1,
+      unitPrice: item.unitRate ?? 0,
+      taxRate,
+      lineTotal: billAmount,
+    };
+  });
+
+export const sumInvoiceLineAmounts = (lineItems = []) =>
+  lineItems.reduce((sum, line) => sum + (Number(line.lineTotal) || 0), 0);
+
+export const resolveRentalBillSubtotal = (rental) => {
+  const subtotal = Number(rental?.amounts?.subtotal) || 0;
+  if (subtotal > 0) return subtotal;
+
+  const total = Number(rental?.amounts?.total) || 0;
+  const tax = Number(rental?.amounts?.tax) || 0;
+  if (total > 0) return Math.max(0, total - tax);
+
+  return 0;
+};
+
+/** Seed bill subtotal from rental when invoice line items have no value. */
+export const seedInvoiceAmountOverrides = (rental, lineItems = []) => {
+  if (sumInvoiceLineAmounts(lineItems) > 0) return {};
+  const rentalSubtotal = resolveRentalBillSubtotal(rental);
+  return rentalSubtotal > 0 ? { subtotal: rentalSubtotal } : {};
+};
+
+/**
+ * Rebuild line items / subtotal from rental when invoice totals are missing.
+ * Returns true when invoice fields were updated (caller should recalculate amounts).
+ */
+export const repairInvoiceFromRental = (invoice, rental, rentalItems = []) => {
+  const currentTotal = Number(invoice.amounts?.total) || 0;
+  const currentLineSum = sumInvoiceLineAmounts(invoice.lineItems);
+  const needsRepair = currentTotal <= 0 && currentLineSum <= 0;
+  if (!needsRepair || !rental) return false;
+
+  const gstRate = rental.taxRate ?? invoice.amounts?.gstRate ?? 18;
+  const builtLines = buildInvoiceLineItemsFromRental(rentalItems, gstRate);
+  const builtSum = sumInvoiceLineAmounts(builtLines);
+
+  if (builtLines.length > 0) {
+    invoice.lineItems = builtLines;
+  }
+
+  const seed = seedInvoiceAmountOverrides(rental, invoice.lineItems);
+  if (seed.subtotal) {
+    invoice.amounts = { ...(invoice.amounts || {}), subtotal: seed.subtotal };
+  } else if (builtSum <= 0) {
+    return false;
+  }
+
+  return true;
+};
+
+/** Compute display amounts when stored invoice totals are zero but rental has values. */
+export const resolveInvoiceAmountsForDisplay = (invoice, rental, rentalItems = []) => {
+  const stored = invoice.amounts || {};
+  if (Number(stored.total) > 0) return stored;
+  if (!rental) return stored;
+
+  const gstRate = stored.gstRate ?? rental.taxRate ?? 18;
+  const lineItems =
+    sumInvoiceLineAmounts(invoice.lineItems) > 0
+      ? invoice.lineItems
+      : buildInvoiceLineItemsFromRental(rentalItems, gstRate);
+  const seed = seedInvoiceAmountOverrides(rental, lineItems);
+
+  return recalculateInvoiceAmounts({
+    lineItems,
+    subtotalOverride: seed.subtotal,
+    discount: stored.discount,
+    lateFee: stored.lateFee ?? rental.amounts?.lateFee,
+    damageFee: stored.damageFee ?? rental.amounts?.damageFee,
+    gstEnabled: stored.gstEnabled,
+    gstRate,
+    advanceAmount: stored.advanceAmount ?? rental.amounts?.deposit,
+    amountPaid: stored.amountPaid,
+  });
+};
 
 /**
  * Preserve a manually edited bill amount (stored subtotal ≠ line-item sum)
@@ -18,7 +128,12 @@ export const resolveSubtotalOverride = (invoice, overrides = {}) => {
   }
 
   const stored = invoice.amounts?.subtotal;
-  if (stored !== undefined && stored !== null && stored !== lineSubtotal) {
+  if (
+    stored !== undefined &&
+    stored !== null &&
+    Number(stored) > 0 &&
+    stored !== lineSubtotal
+  ) {
     return stored;
   }
 
