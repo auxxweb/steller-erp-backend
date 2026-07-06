@@ -446,12 +446,6 @@ export const createRental = async (payload, actor) => {
 
   const customer = await Customer.findById(payload.customer);
   if (!customer) throw new AppError('Customer not found', 404);
-  if (!customer.branch) {
-    throw new AppError('Customer has no branch assigned — update the customer profile', 400);
-  }
-  if (customer.branch.toString() !== branchId.toString()) {
-    throw new AppError('Customer does not belong to this branch', 400);
-  }
   await assertCustomerCanBook(payload.customer, {
     allowOverride: Boolean(payload.riskOverride),
   });

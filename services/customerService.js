@@ -108,12 +108,15 @@ export const resolveBranchId = (actor, branchFromPayload) => {
 
 const buildCustomerFilter = (actor, query = {}) => {
   const filter = {};
+  const globalScope = query.global === 'true' || query.global === true;
 
-  if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
-    if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
-    filter.branch = actor.branch;
-  } else if (query.branch) {
-    filter.branch = query.branch;
+  if (!globalScope) {
+    if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
+      if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
+      filter.branch = actor.branch;
+    } else if (query.branch) {
+      filter.branch = query.branch;
+    }
   }
 
   if (query.status) filter.status = query.status;
