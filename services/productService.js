@@ -15,6 +15,7 @@ import AppError from '../utils/AppError.js';
 import { applyDatePeriodFilter } from '../utils/datePeriodFilters.js';
 import { syncProductUnitCounts } from '../utils/productInventory.js';
 import { logProductHistory, listProductHistory } from './productHistoryService.js';
+import { toPublicJson } from '../utils/modelPublicJson.js';
 
 const PRODUCT_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -26,7 +27,7 @@ const resolveProductBranch = async (actor) => {
   return { branchId: commonBranch._id, inventoryScope: INVENTORY_SCOPE.COMMON };
 };
 
-const formatProduct = (doc) => doc.toPublicJSON();
+const formatProduct = (doc) => toPublicJson(Product, doc);
 
 export const resolveBranchId = (actor, branchFromPayload) => {
   if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
@@ -164,7 +165,7 @@ export const listProducts = async (query, actor) => {
   const filter = buildProductFilter(actor, query);
 
   const [products, total] = await Promise.all([
-    Product.find(filter).populate(PRODUCT_POPULATE).sort({ createdAt: -1 }).skip(skip).limit(limit),
+    Product.find(filter).populate(PRODUCT_POPULATE).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
     Product.countDocuments(filter),
   ]);
 

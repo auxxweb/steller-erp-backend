@@ -108,6 +108,7 @@ const createUnitRecord = async (product, payload, actor) => {
     product: product._id,
     branch: branchId,
     serialNumber: serial,
+    uniqueCode: payload.uniqueCode?.trim() || undefined,
     barcode: payload.barcode?.trim(),
     assetTag: payload.assetTag?.trim()?.toUpperCase(),
     status: payload.status || PRODUCT_UNIT_STATUS.AVAILABLE,
@@ -196,6 +197,7 @@ export const updateUnit = async (unitId, payload, actor) => {
     unit.serialNumber = serial;
   }
 
+  if (payload.uniqueCode !== undefined) unit.uniqueCode = payload.uniqueCode?.trim() || undefined;
   if (payload.barcode !== undefined) unit.barcode = payload.barcode?.trim();
   if (payload.assetTag !== undefined) unit.assetTag = payload.assetTag?.trim()?.toUpperCase();
   if (payload.condition !== undefined) unit.condition = payload.condition;

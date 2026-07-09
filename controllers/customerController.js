@@ -35,12 +35,20 @@ export const lookupIdentity = asyncHandler(async (req, res) => {
 });
 
 export const getOne = asyncHandler(async (req, res) => {
-  const customer = await customerService.getCustomerById(req.params.id, req.user, {
-    syncBalance: true,
-  });
+  const [customer, cancelledPrebookings] = await Promise.all([
+    customerService.getCustomerById(req.params.id, req.user, {
+      syncBalance: true,
+    }),
+    customerService.countCancelledPrebookings(req.params.id),
+  ]);
   res.status(200).json({
     success: true,
-    data: { customer: customer.toPublicJSON() },
+    data: {
+      customer: {
+        ...customer.toPublicJSON(),
+        cancelledPrebookings,
+      },
+    },
   });
 });
 

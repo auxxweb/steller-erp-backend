@@ -46,6 +46,10 @@ export const validateCreateUnit = (body) => {
     errors.push('Serial number must not exceed 100 characters');
   }
 
+  if (body.uniqueCode != null && String(body.uniqueCode).length > 100) {
+    errors.push('Unique identification code must not exceed 100 characters');
+  }
+
   if (body.condition && !Object.values(PRODUCT_CONDITION).includes(body.condition)) {
     errors.push('Invalid condition');
   }
@@ -86,6 +90,10 @@ export const validateUpdateUnit = (body) => {
     else if (body.serialNumber.length > 100) {
       errors.push('Serial number must not exceed 100 characters');
     }
+  }
+
+  if (body.uniqueCode != null && String(body.uniqueCode).length > 100) {
+    errors.push('Unique identification code must not exceed 100 characters');
   }
 
   if (body.condition !== undefined && !Object.values(PRODUCT_CONDITION).includes(body.condition)) {

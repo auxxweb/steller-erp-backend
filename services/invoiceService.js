@@ -34,6 +34,12 @@ import {
   buildWhatsAppShareText,
   renderInvoiceHtml,
 } from './invoiceTemplateService.js';
+import { getOrganizationSettings } from './settingsService.js';
+import {
+  invoiceGstOverrides,
+  normalizeGstPolicy,
+} from '../utils/gstPolicy.js';
+import { toPublicJson } from '../utils/modelPublicJson.js';
 
 const POPULATE = [
   { path: 'customer', select: 'name phone email address gstin' },
@@ -49,7 +55,7 @@ const formatAddress = (addr) => {
     .join(', ');
 };
 
-const buildBusinessSnapshot = (branch) => {
+const buildBusinessSnapshot = (branch, orgGst) => {
   const inv = branch?.settings?.invoice || {};
   return {
     name: inv.businessName || branch?.name || 'Stellar Rentals',
@@ -57,8 +63,18 @@ const buildBusinessSnapshot = (branch) => {
     phone: branch?.phone || '',
     email: branch?.email || '',
     address: formatAddress(branch?.address),
-    gstin: inv.gstin || '',
+    gstin: orgGst?.gstNumber || inv.gstin || '',
     website: inv.website || '',
+  };
+};
+
+const resolveGstDefaults = (orgGst, branch, rental) => {
+  const policy = normalizeGstPolicy(orgGst);
+  const gstRate = policy.gstPercentage ?? rental?.taxRate ?? branch?.settings?.taxRate ?? 18;
+  return {
+    gstRate,
+    gstEnabled: !policy.pricesIncludeGst,
+    pricesIncludeGst: policy.pricesIncludeGst,
   };
 };
 
@@ -78,8 +94,13 @@ const reconcileInvoiceAmounts = (invoice, overrides = {}) => {
   return applyAmountsToInvoice(invoice, { ...overrides, amountPaid });
 };
 
+const reconcileInvoiceWithOrgPolicy = async (invoice, extraOverrides = {}) => {
+  const orgGst = (await getOrganizationSettings()).gst;
+  reconcileInvoiceAmounts(invoice, invoiceGstOverrides(orgGst, extraOverrides));
+};
+
 const persistReconciledInvoice = async (invoice) => {
-  reconcileInvoiceAmounts(invoice);
+  await reconcileInvoiceWithOrgPolicy(invoice);
   syncInvoiceStatusFromAmounts(invoice);
   await invoice.save();
   if (invoice.rental) {
@@ -196,9 +217,11 @@ export const listInvoices = async (actor, query = {}) => {
   const skip = (page - 1) * limit;
 
   const [invoices, total] = await Promise.all([
-    Invoice.find(filter).populate(POPULATE).sort({ issueDate: -1 }).skip(skip).limit(limit),
+    Invoice.find(filter).populate(POPULATE).sort({ issueDate: -1 }).skip(skip).limit(limit).lean(),
     Invoice.countDocuments(filter),
   ]);
+
+  const orgGst = (await getOrganizationSettings()).gst;
 
   const zeroTotalRentalIds = invoices
     .filter((inv) => (Number(inv.amounts?.total) || 0) <= 0 && inv.rental)
@@ -225,7 +248,7 @@ export const listInvoices = async (actor, query = {}) => {
 
   return {
     invoices: invoices.map((invoice) => {
-      const json = invoice.toPublicJSON();
+      const json = toPublicJson(Invoice, invoice);
       if ((Number(json.amounts?.total) || 0) > 0 || !invoice.rental) return json;
 
       const rentalId = (invoice.rental._id || invoice.rental).toString();
@@ -236,6 +259,7 @@ export const listInvoices = async (actor, query = {}) => {
         invoice,
         rental,
         rentalItemsByRental.get(rentalId) || [],
+        orgGst,
       );
       return json;
     }),
@@ -299,7 +323,8 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
     .populate('productUnit', 'serialNumber');
   const branch = rental.branch?._id ? rental.branch : await Branch.findById(rental.branch);
   const branchCode = branch?.code || 'BR';
-  const gstRate = rental.taxRate ?? branch?.settings?.taxRate ?? 18;
+  const orgSettings = await getOrganizationSettings();
+  const { gstRate, gstEnabled } = resolveGstDefaults(orgSettings.gst, branch, rental);
   const lineItems = buildLineItemsFromRental(items, gstRate);
   const amountSeed = seedInvoiceAmountOverrides(rental, lineItems);
 
@@ -324,7 +349,7 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
       issueDate: new Date(),
       dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
       customerSnapshot: buildCustomerSnapshot(customer),
-      businessSnapshot: buildBusinessSnapshot(branch),
+      businessSnapshot: buildBusinessSnapshot(branch, orgSettings.gst),
       lineItems,
       amounts: {
         ...amountSeed,
@@ -333,7 +358,7 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
         damageFee: rental.amounts?.damageFee ?? 0,
         advanceAmount,
         amountPaid: 0,
-        gstEnabled: true,
+        gstEnabled,
         gstRate,
       },
       payment: { type: INVOICE_PAYMENT_TYPE.CASH, cashAmount: 0, onlineAmount: 0 },
@@ -342,7 +367,7 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
     };
 
     const [invoice] = await Invoice.create([draft], opts);
-    applyAmountsToInvoice(invoice);
+    applyAmountsToInvoice(invoice, invoiceGstOverrides(orgSettings.gst, draft.amounts));
     await invoice.save(opts);
 
     rental.invoice = invoice._id;
@@ -420,10 +445,11 @@ export const updateInvoice = async (id, actor, payload) => {
   }
 
   const amountOverrides = payload.amounts ? { ...payload.amounts } : {};
-  if (amountOverrides.gstEnabled !== undefined) {
-    amountOverrides.gstEnabled = Boolean(amountOverrides.gstEnabled);
-  }
-  reconcileInvoiceAmounts(invoice, amountOverrides);
+  const orgSettings = await getOrganizationSettings();
+  reconcileInvoiceAmounts(
+    invoice,
+    invoiceGstOverrides(orgSettings.gst, amountOverrides),
+  );
   syncInvoiceStatusFromAmounts(invoice);
 
   if (invoice.payment?.type === INVOICE_PAYMENT_TYPE.SPLIT) {
@@ -457,7 +483,6 @@ export const recordInvoicePayment = async (id, actor, payload) => {
     throw new AppError('Payment amount must be greater than zero', 400);
   }
 
-  reconcileInvoiceAmounts(invoice);
   const balance = invoice.amounts?.balanceDue ?? 0;
   if (balance <= 0) {
     throw new AppError(
@@ -488,7 +513,7 @@ export const recordInvoicePayment = async (id, actor, payload) => {
     recordedBy: actor._id,
   });
 
-  reconcileInvoiceAmounts(invoice);
+  await reconcileInvoiceWithOrgPolicy(invoice);
   syncInvoiceStatusFromAmounts(invoice);
 
   await invoice.save();
@@ -516,7 +541,7 @@ export const finalizeInvoice = async (id, actor) => {
   const invoice = await getInvoiceById(id, actor);
   if (invoice.isLocked) return invoice;
 
-  reconcileInvoiceAmounts(invoice);
+  await reconcileInvoiceWithOrgPolicy(invoice);
 
   const balance = invoice.amounts?.balanceDue ?? 0;
   if (balance > 0) {

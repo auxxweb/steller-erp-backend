@@ -1,5 +1,6 @@
 import Branch from '../models/Branch.js';
 import ProductUnit from '../models/ProductUnit.js';
+import mongoose from 'mongoose';
 import {
   COMMON_INVENTORY_BRANCH_CODE,
   INVENTORY_SCOPE,
@@ -77,6 +78,30 @@ export const countActiveProductUnits = async (product) =>
     product: product._id,
     status: { $nin: NON_COUNTED_UNIT_STATUSES },
   });
+
+/** Normalize string ids to ObjectId for aggregation / $in queries. */
+export const toObjectIds = (ids = []) =>
+  [...new Set(ids.filter(Boolean).map((id) => id.toString()))]
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+/** Batch active unit counts for multiple products (one aggregate query). */
+export const countActiveProductUnitsByProductIds = async (productIds = []) => {
+  const objectIds = toObjectIds(productIds);
+  if (!objectIds.length) return new Map();
+
+  const rows = await ProductUnit.aggregate([
+    {
+      $match: {
+        product: { $in: objectIds },
+        status: { $nin: NON_COUNTED_UNIT_STATUSES },
+      },
+    },
+    { $group: { _id: '$product', count: { $sum: 1 } } },
+  ]);
+
+  return new Map(rows.map((row) => [row._id.toString(), row.count]));
+};
 
 export const resolveObjectIdString = (ref) => {
   if (ref == null) return '';

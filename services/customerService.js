@@ -8,6 +8,8 @@ import { RENTAL_BLOCKING_STATUSES } from '../utils/rentalConstants.js';
 import {
   CUSTOMER_STATUS,
   CUSTOMER_TYPE,
+  RENTAL_STATUS,
+  RENTAL_TYPE,
   ROLES,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
@@ -20,10 +22,12 @@ import {
   normalizePhone,
   phonesMatch,
 } from '../utils/customerIdentity.js';
+import { getOrganizationSettings } from './settingsService.js';
+import { toPublicJson } from '../utils/modelPublicJson.js';
 
 const CUSTOMER_POPULATE = { path: 'branch', select: 'name code' };
 
-const formatCustomer = (doc) => doc.toPublicJSON();
+const formatCustomer = (doc) => toPublicJson(Customer, doc);
 
 const duplicateIdentityMessage = (existing, field) => {
   const branchLabel =
@@ -157,9 +161,10 @@ const syncPrimaryIdProof = (customer) => {
 
 export const recalculateCustomerRisk = async (customerId, actor) => {
   const customer = await getCustomerById(customerId, actor, { lean: true });
-  const [rentals, guarantorCount] = await Promise.all([
-    Rental.find({ customer: customer._id }).select('status').lean(),
+  const [rentals, guarantorCount, organizationSettings] = await Promise.all([
+    Rental.find({ customer: customer._id }).select('status rentalType').lean(),
     Guarantor.countDocuments({ customer: customer._id }),
+    getOrganizationSettings(),
   ]);
 
   const customerDoc = await Customer.findById(customer._id);
@@ -167,6 +172,7 @@ export const recalculateCustomerRisk = async (customerId, actor) => {
     customer: customerDoc,
     rentals,
     guarantorCount,
+    prebookCancellationLimit: organizationSettings.risk.prebookCancellationLimit,
   });
 
   customerDoc.riskScore = result.score;
@@ -183,6 +189,13 @@ export const recalculateCustomerRisk = async (customerId, actor) => {
     calculatedAt: customerDoc.riskCalculatedAt,
   };
 };
+
+export const countCancelledPrebookings = (customerId) =>
+  Rental.countDocuments({
+    customer: customerId,
+    rentalType: RENTAL_TYPE.PREBOOK,
+    status: RENTAL_STATUS.CANCELLED,
+  });
 
 export const getCustomerStats = async (actor, query = {}) => {
   const filter = buildCustomerFilter(actor, query);
@@ -239,7 +252,12 @@ export const listCustomers = async (query, actor) => {
   const sortOrder = query.sortOrder === 'asc' ? 1 : -1;
 
   const [customers, total] = await Promise.all([
-    Customer.find(filter).populate(CUSTOMER_POPULATE).sort({ [sortField]: sortOrder }).skip(skip).limit(limit),
+    Customer.find(filter)
+      .populate(CUSTOMER_POPULATE)
+      .sort({ [sortField]: sortOrder })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
     Customer.countDocuments(filter),
   ]);
 

@@ -14,3 +14,12 @@ export const updateBranch = asyncHandler(async (req, res) => {
     data: { branch },
   });
 });
+
+export const updateOrganization = asyncHandler(async (req, res) => {
+  const organization = await settingsService.updateOrganizationSettings(req.user, req.body);
+  res.status(200).json({
+    success: true,
+    message: 'Organisation settings saved',
+    data: { organization },
+  });
+});

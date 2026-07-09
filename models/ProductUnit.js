@@ -22,6 +22,12 @@ const productUnitSchema = new mongoose.Schema(
       trim: true,
       maxlength: 100,
     },
+    /** Optional customer-facing unique identification code */
+    uniqueCode: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
     images: [
       {
         url: { type: String, trim: true },
@@ -97,6 +103,7 @@ productUnitSchema.methods.toPublicJSON = function toPublicJSON() {
         ? { id: branch._id, name: branch.name, code: branch.code }
         : branch,
     serialNumber: this.serialNumber,
+    uniqueCode: this.uniqueCode,
     images: this.images || [],
     barcode: this.barcode,
     qrCode: this.qrCode,

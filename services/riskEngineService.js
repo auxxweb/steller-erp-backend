@@ -11,6 +11,7 @@ import {
 import AppError from '../utils/AppError.js';
 import { computeRiskScore } from '../utils/riskScore.js';
 import { recalculateCustomerRisk } from './customerService.js';
+import { getOrganizationSettings } from './settingsService.js';
 
 /**
  * Full risk analysis for booking decisions.
@@ -19,22 +20,23 @@ export const analyzeCustomerRisk = async (customerId) => {
   const customer = await Customer.findById(customerId);
   if (!customer) throw new AppError('Customer not found', 404);
 
-  const [rentals, guarantorCount, unpaidInvoices] = await Promise.all([
-    Rental.find({ customer: customerId }).select('status').lean(),
+  const [rentals, guarantorCount, unpaidInvoices, organizationSettings] = await Promise.all([
+    Rental.find({ customer: customerId }).select('status rentalType').lean(),
     Guarantor.countDocuments({ customer: customerId }),
     Invoice.countDocuments({
       customer: customerId,
       status: { $in: [INVOICE_STATUS.ISSUED, INVOICE_STATUS.PARTIALLY_PAID, INVOICE_STATUS.OVERDUE] },
     }),
+    getOrganizationSettings(),
   ]);
 
   const overdueCount = rentals.filter((r) => r.status === RENTAL_STATUS.OVERDUE).length;
-  const cancelledCount = rentals.filter((r) => r.status === RENTAL_STATUS.CANCELLED).length;
 
   const result = computeRiskScore({
     customer,
     rentals,
     guarantorCount,
+    prebookCancellationLimit: organizationSettings.risk.prebookCancellationLimit,
   });
 
   let score = result.score;
@@ -47,10 +49,6 @@ export const analyzeCustomerRisk = async (customerId) => {
   if (overdueCount > 0) {
     score += Math.min(30, overdueCount * 10);
     factors.push({ code: 'overdue_rentals', weight: overdueCount * 10, detail: `${overdueCount} overdue rental(s)` });
-  }
-  if (cancelledCount >= 3) {
-    score += 10;
-    factors.push({ code: 'frequent_cancellations', weight: 10, detail: `${cancelledCount} cancellations` });
   }
 
   score = Math.min(100, Math.max(0, score));

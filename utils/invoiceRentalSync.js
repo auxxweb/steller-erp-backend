@@ -1,6 +1,11 @@
 import Rental from '../models/Rental.js';
 import { INVOICE_STATUS } from '../models/constants/enums.js';
 import { recalculateInvoiceAmounts } from './invoiceCalculations.js';
+import {
+  defaultInvoiceGstEnabled,
+  defaultInvoiceGstRate,
+  normalizeGstPolicy,
+} from './gstPolicy.js';
 
 const NON_BILLABLE_INVOICE_STATUSES = [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED];
 
@@ -88,17 +93,22 @@ export const repairInvoiceFromRental = (invoice, rental, rentalItems = []) => {
 };
 
 /** Compute display amounts when stored invoice totals are zero but rental has values. */
-export const resolveInvoiceAmountsForDisplay = (invoice, rental, rentalItems = []) => {
+export const resolveInvoiceAmountsForDisplay = (invoice, rental, rentalItems = [], orgGst) => {
   const stored = invoice.amounts || {};
   if (Number(stored.total) > 0) return stored;
   if (!rental) return stored;
 
-  const gstRate = stored.gstRate ?? rental.taxRate ?? 18;
+  const policy = normalizeGstPolicy(orgGst);
+  const gstRate = stored.gstRate ?? rental.taxRate ?? defaultInvoiceGstRate(policy);
   const lineItems =
     sumInvoiceLineAmounts(invoice.lineItems) > 0
       ? invoice.lineItems
       : buildInvoiceLineItemsFromRental(rentalItems, gstRate);
   const seed = seedInvoiceAmountOverrides(rental, lineItems);
+  const gstEnabled =
+    stored.gstEnabled !== undefined && stored.gstEnabled !== null
+      ? Boolean(stored.gstEnabled)
+      : defaultInvoiceGstEnabled(policy);
 
   return recalculateInvoiceAmounts({
     lineItems,
@@ -106,7 +116,7 @@ export const resolveInvoiceAmountsForDisplay = (invoice, rental, rentalItems = [
     discount: stored.discount,
     lateFee: stored.lateFee ?? rental.amounts?.lateFee,
     damageFee: stored.damageFee ?? rental.amounts?.damageFee,
-    gstEnabled: stored.gstEnabled,
+    gstEnabled: policy.pricesIncludeGst ? false : gstEnabled,
     gstRate,
     advanceAmount: stored.advanceAmount ?? rental.amounts?.deposit,
     amountPaid: stored.amountPaid,

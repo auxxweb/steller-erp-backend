@@ -9,6 +9,7 @@ import { computeComboPricing, aggregateComboPricingFromItems } from '../utils/co
 import { validateComboAvailability } from '../utils/comboAvailability.js';
 import { computeDurationDays } from '../utils/rentalPricing.js';
 import { ensureCommonInventoryBranch } from './branchService.js';
+import { toPublicJson } from '../utils/modelPublicJson.js';
 
 const COMBO_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -18,7 +19,7 @@ const COMBO_POPULATE = [
   },
 ];
 
-const formatCombo = (doc) => doc.toPublicJSON();
+const formatCombo = (doc) => toPublicJson(Combo, doc);
 
 const resolveGlobalBranchId = async (actor) => {
   const branch = await ensureCommonInventoryBranch(actor._id);
@@ -85,7 +86,7 @@ export const listCombos = async (query, actor) => {
   const filter = await buildComboFilter(actor, query);
 
   const [combos, total] = await Promise.all([
-    Combo.find(filter).populate(COMBO_POPULATE).sort({ name: 1 }).skip(skip).limit(limit),
+    Combo.find(filter).populate(COMBO_POPULATE).sort({ name: 1 }).skip(skip).limit(limit).lean(),
     Combo.countDocuments(filter),
   ]);
 

@@ -23,3 +23,34 @@ export const validateBranchSettings = (body) => {
 
   return errors;
 };
+
+export const validateOrganizationSettings = (body) => {
+  const errors = [];
+
+  if (body.risk?.prebookCancellationLimit != null) {
+    const n = Number(body.risk.prebookCancellationLimit);
+    if (!Number.isInteger(n) || n < 0) {
+      errors.push('Pre-booking cancellation risk limit must be a whole number greater than or equal to 0');
+    }
+  }
+
+  if (body.gst?.gstNumber != null) {
+    const gstin = String(body.gst.gstNumber).trim().toUpperCase();
+    if (gstin && gstin.length !== 15) {
+      errors.push('GST number must be 15 characters when provided');
+    }
+  }
+
+  if (body.gst?.gstPercentage != null) {
+    const n = Number(body.gst.gstPercentage);
+    if (!Number.isFinite(n) || n < 0 || n > 100) {
+      errors.push('GST percentage must be between 0 and 100');
+    }
+  }
+
+  if (body.gst?.pricesIncludeGst != null && typeof body.gst.pricesIncludeGst !== 'boolean') {
+    errors.push('Product price GST mode must be true or false');
+  }
+
+  return errors;
+};

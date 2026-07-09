@@ -72,7 +72,7 @@ export const assertAdvancePaymentForBooking = async ({
     lines,
     scheduledStartAt: payload.scheduledStartAt,
     scheduledEndAt: payload.scheduledEndAt,
-    taxRate: payload.taxRate ?? 18,
+    taxRate: 0,
   });
 
   if (!hasRequired) return { skipped: false, required: 0, products: [] };

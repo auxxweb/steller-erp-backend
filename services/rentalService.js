@@ -31,11 +31,13 @@ import {
 } from '../utils/rentalPricing.js';
 import { validateProductAvailability } from '../utils/rentalAvailability.js';
 import {
-  countActiveProductUnits,
+  countActiveProductUnitsByProductIds,
   rentalItemHasUnit,
+  toObjectIds,
 } from '../utils/rentalInventoryHelpers.js';
 import { checkBookingAvailability } from './inventoryAvailabilityService.js';
 import { assertCustomerCanBook } from './riskEngineService.js';
+import { recalculateCustomerRisk } from './customerService.js';
 import {
   DEFAULT_RESERVATION_TTL_MINUTES,
   RENTAL_BLOCKING_STATUSES,
@@ -50,6 +52,12 @@ import {
   runWithTransaction,
 } from './rentalAllocationService.js';
 import { mergeInvoiceIntoRentalAmounts } from '../utils/invoiceRentalSync.js';
+import { toPublicJson } from '../utils/modelPublicJson.js';
+import {
+  defaultInvoiceGstRate,
+  rentalLineTaxRate,
+} from '../utils/gstPolicy.js';
+import { getOrganizationSettings } from './settingsService.js';
 
 const RENTAL_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -103,7 +111,10 @@ const buildRentalFilter = async (actor, query = {}) => {
   }
 
   if (query.period) {
-    applyDatePeriodFilter(filter, query, 'createdAt');
+    const dateField = ['createdAt', 'scheduledStartAt', 'scheduledEndAt'].includes(query.dateField)
+      ? query.dateField
+      : 'createdAt';
+    applyDatePeriodFilter(filter, query, dateField);
   } else if (query.from || query.to) {
     filter.scheduledStartAt = {};
     if (query.from) filter.scheduledStartAt.$gte = new Date(query.from);
@@ -115,7 +126,55 @@ const buildRentalFilter = async (actor, query = {}) => {
   if (query.search?.trim()) {
     const term = query.search.trim();
     const regex = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    filter.$or = [{ rentalNumber: regex }, { notes: regex }];
+    const searchOr = [{ rentalNumber: regex }, { notes: regex }];
+
+    const [customers, products, units, combos] = await Promise.all([
+      Customer.find({
+        $or: [{ name: regex }, { phone: regex }, { email: regex }, { company: regex }],
+      })
+        .select('_id')
+        .lean(),
+      Product.find({ $or: [{ name: regex }, { sku: regex }] })
+        .select('_id')
+        .lean(),
+      ProductUnit.find({
+        $or: [{ serialNumber: regex }, { uniqueCode: regex }, { assetTag: regex }, { barcode: regex }],
+      })
+        .select('_id')
+        .lean(),
+      Combo.find({ $or: [{ name: regex }, { code: regex }] })
+        .select('_id')
+        .lean(),
+    ]);
+
+    if (customers.length) {
+      searchOr.push({ customer: { $in: customers.map((c) => c._id) } });
+    }
+    if (combos.length) {
+      searchOr.push({ combo: { $in: combos.map((c) => c._id) } });
+    }
+
+    const rentalIdSet = new Set();
+    const productIds = products.map((p) => p._id);
+    const unitIds = units.map((u) => u._id);
+
+    if (productIds.length || unitIds.length) {
+      const itemFilter = { $or: [] };
+      if (productIds.length) itemFilter.$or.push({ product: { $in: productIds } });
+      if (unitIds.length) itemFilter.$or.push({ productUnit: { $in: unitIds } });
+      const items = await RentalItem.find(itemFilter).select('rental').lean();
+      items.forEach((item) => rentalIdSet.add(item.rental.toString()));
+    }
+
+    if (rentalIdSet.size) {
+      searchOr.push({ _id: { $in: [...rentalIdSet] } });
+    }
+
+    if (/^[a-f\d]{24}$/i.test(term)) {
+      searchOr.push({ _id: term });
+    }
+
+    filter.$and = [...(filter.$and || []), { $or: searchOr }];
   }
 
   filter = await applyEmployeeRentalScope(filter, actor);
@@ -175,12 +234,25 @@ const assertSerialInventoryForLines = async (lines, _fulfillmentBranchId, option
   const { requireSerialAssignment = false } = options;
 
   const productIds = [...new Set(lines.map((l) => l.product?.toString?.() || l.product))];
-  const products = await Product.find({ _id: { $in: productIds } }).populate('branch', 'code');
+  const unitIds = [
+    ...new Set(
+      lines
+        .filter((l) => l.productUnit)
+        .map((l) => l.productUnit?.toString?.() || l.productUnit),
+    ),
+  ];
+  const [products, unitCountByProduct, unitDocs] = await Promise.all([
+    Product.find({ _id: { $in: toObjectIds(productIds) } }).populate('branch', 'code'),
+    countActiveProductUnitsByProductIds(productIds),
+    unitIds.length ? ProductUnit.find({ _id: { $in: toObjectIds(unitIds) } }) : Promise.resolve([]),
+  ]);
   const productMap = new Map(products.map((p) => [p._id.toString(), p]));
+  const unitMap = new Map(unitDocs.map((u) => [u._id.toString(), u]));
+  const seenUnitIds = new Set();
 
   for (const line of lines) {
     const productId = line.product?.toString?.() || line.product;
-    const product = productMap.get(productId);
+    const product = productMap.get(String(productId));
     if (!product) throw new AppError('Product not found', 404);
 
     if (!product.trackUnits) {
@@ -190,9 +262,21 @@ const assertSerialInventoryForLines = async (lines, _fulfillmentBranchId, option
       );
     }
 
-    const unitCount = await countActiveProductUnits(product);
+    const unitCount = unitCountByProduct.get(String(productId)) || 0;
+    const unitId = line.productUnit?.toString?.() || line.productUnit;
+    const assignedUnit = unitId ? unitMap.get(String(unitId)) : null;
 
-    if (unitCount === 0) {
+    if (unitId) {
+      if (seenUnitIds.has(String(unitId))) {
+        throw new AppError(
+          'The same serial number cannot be used on more than one product line',
+          400,
+        );
+      }
+      seenUnitIds.add(String(unitId));
+    }
+
+    if (unitCount === 0 && !assignedUnit) {
       throw new AppError(
         `Product "${product.name}" has no serial units. Open the product → Serial units → Add unit.`,
         400,
@@ -208,7 +292,7 @@ const assertSerialInventoryForLines = async (lines, _fulfillmentBranchId, option
     }
 
     if (line.productUnit) {
-      const unit = await ProductUnit.findById(line.productUnit);
+      const unit = assignedUnit;
       if (!unit) throw new AppError('Serial unit not found', 404);
       if (unit.product.toString() !== product._id.toString()) {
         throw new AppError(
@@ -316,7 +400,6 @@ export const checkAvailability = async (payload, actor) => {
 
 const createLineItems = async ({ rental, lines, durationDays, taxRate, session }) => {
   const opts = session ? { session } : {};
-  const created = [];
 
   const productIds = [...new Set(lines.map((l) => l.product?.toString?.() || l.product))];
   const unitIds = lines.filter((l) => l.productUnit).map((l) => l.productUnit);
@@ -328,6 +411,7 @@ const createLineItems = async ({ rental, lines, durationDays, taxRate, session }
   ]);
   const productMap = new Map(productDocs.map((p) => [p._id.toString(), p]));
   const unitMap = new Map(unitDocs.map((u) => [u._id.toString(), u]));
+  const itemDocs = [];
 
   for (const line of lines) {
     const productId = line.product?.toString?.() || line.product;
@@ -356,29 +440,25 @@ const createLineItems = async ({ rental, lines, durationDays, taxRate, session }
       taxRate,
     });
 
-    const item = await RentalItem.create(
-      [
-        {
-          rental: rental._id,
-          branch: rental.branch,
-          inventoryBranch,
-          product: product._id,
-          productUnit: line.productUnit || null,
-          combo: line.combo || null,
-          quantity: line.quantity,
-          rateType: line.rateType,
-          unitRate,
-          durationDays,
-          ...amounts,
-          status: RENTAL_ITEM_STATUS.PENDING,
-        },
-      ],
-      opts,
-    );
-
-    created.push(item[0]);
+    itemDocs.push({
+      rental: rental._id,
+      branch: rental.branch,
+      inventoryBranch,
+      product: product._id,
+      productUnit: line.productUnit || null,
+      combo: line.combo || null,
+      quantity: line.quantity,
+      rateType: line.rateType,
+      unitRate,
+      durationDays,
+      ...amounts,
+      status: RENTAL_ITEM_STATUS.PENDING,
+    });
   }
 
+  if (!itemDocs.length) return [];
+
+  const created = await RentalItem.insertMany(itemDocs, opts);
   return created;
 };
 
@@ -399,7 +479,7 @@ export const getRentalStats = async (actor, query = {}) => {
 };
 
 const rentalToPublicJSON = (rental) => {
-  const json = rental.toPublicJSON();
+  const json = toPublicJson(Rental, rental);
   json.amounts = mergeInvoiceIntoRentalAmounts(rental);
   return json;
 };
@@ -417,7 +497,8 @@ export const listRentals = async (query, actor) => {
       .populate(RENTAL_POPULATE)
       .sort({ [sortField]: sortOrder })
       .skip(skip)
-      .limit(limit),
+      .limit(limit)
+      .lean(),
     Rental.countDocuments(filter),
   ]);
 
@@ -494,7 +575,9 @@ export const createRental = async (payload, actor) => {
   });
 
   const durationDays = computeDurationDays(startAt, endAt);
-  const taxRate = payload.taxRate ?? 18;
+  const orgGst = (await getOrganizationSettings()).gst;
+  const lineTaxRate = rentalLineTaxRate();
+  const invoiceGstRate = payload.taxRate ?? defaultInvoiceGstRate(orgGst);
   const reserveNow = payload.reserve !== false && payload.status !== RENTAL_STATUS.DRAFT;
 
   return runWithTransaction(async (session) => {
@@ -516,7 +599,7 @@ export const createRental = async (payload, actor) => {
           scheduledEndAt: endAt,
           pickupAddress: payload.pickupAddress?.trim(),
           returnAddress: payload.returnAddress?.trim(),
-          taxRate,
+          taxRate: invoiceGstRate,
           notes: payload.notes?.trim(),
           createdBy: actor._id,
         },
@@ -529,12 +612,12 @@ export const createRental = async (payload, actor) => {
       rental: rentalDoc,
       lines,
       durationDays,
-      taxRate,
+      taxRate: lineTaxRate,
       session,
     });
 
     rentalDoc.amounts = aggregateRentalAmounts(items, {
-      taxRate,
+      taxRate: lineTaxRate,
       deposit: Math.max(0, Number(payload.deposit) || 0),
     });
     if (rentalDoc.amounts.deposit > rentalDoc.amounts.total) {
@@ -867,13 +950,21 @@ export const enterRentalMaintenance = async (id, actor, payload = {}) => {
 export const cancelRental = async (id, actor, reason) => {
   const rental = await loadRentalForActor(id, actor);
 
+  if (rental.rentalType !== RENTAL_TYPE.PREBOOK) {
+    throw new AppError('Only pre-bookings can be cancelled from the booking workflow', 400);
+  }
+
+  if (![RENTAL_STATUS.DRAFT, RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED].includes(rental.status)) {
+    throw new AppError('Pre-booking can only be cancelled before pickup', 400);
+  }
+
   if ([RENTAL_STATUS.RETURNED, RENTAL_STATUS.CLOSED, RENTAL_STATUS.CANCELLED].includes(rental.status)) {
     throw new AppError('Rental cannot be cancelled', 400);
   }
 
   const items = await loadRentalItems(rental._id);
 
-  return runWithTransaction(async (session) => {
+  const result = await runWithTransaction(async (session) => {
     if (RENTAL_BLOCKING_STATUSES.includes(rental.status)) {
       await releaseRentalUnits({ rental, items, session });
     }
@@ -895,6 +986,10 @@ export const cancelRental = async (id, actor, reason) => {
       items: items.map((i) => i.toPublicJSON()),
     };
   });
+
+  await recalculateCustomerRisk(rental.customer?._id || rental.customer, actor);
+
+  return result;
 };
 
 export const closeRental = async (id, actor) => {

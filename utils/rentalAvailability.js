@@ -1,6 +1,7 @@
 import Rental from '../models/Rental.js';
 import RentalItem from '../models/RentalItem.js';
 import ProductUnit from '../models/ProductUnit.js';
+import mongoose from 'mongoose';
 import {
   PRODUCT_UNIT_STATUS,
 } from '../models/constants/enums.js';
@@ -87,11 +88,15 @@ export const countAllocatedProductQuantity = async ({
 
   if (!rentalIds.length) return 0;
 
+  const productObjectId = mongoose.Types.ObjectId.isValid(productId)
+    ? new mongoose.Types.ObjectId(productId)
+    : productId;
+
   const result = await RentalItem.aggregate([
     {
       $match: {
         rental: { $in: rentalIds },
-        product: productId,
+        product: productObjectId,
         status: { $in: RENTAL_ITEM_BLOCKING_STATUSES },
       },
     },

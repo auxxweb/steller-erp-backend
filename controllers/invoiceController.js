@@ -1,5 +1,14 @@
 import asyncHandler from '../utils/asyncHandler.js';
 import * as invoiceService from '../services/invoiceService.js';
+import { getOrganizationSettings } from '../services/settingsService.js';
+
+const withGstPolicy = async (invoice) => {
+  const organization = await getOrganizationSettings();
+  return {
+    invoice: invoice.toPublicJSON(),
+    gstPolicy: organization.gst,
+  };
+};
 
 export const list = asyncHandler(async (req, res) => {
   const data = await invoiceService.listInvoices(req.user, req.query);
@@ -8,7 +17,7 @@ export const list = asyncHandler(async (req, res) => {
 
 export const getOne = asyncHandler(async (req, res) => {
   const invoice = await invoiceService.getInvoiceById(req.params.id, req.user);
-  res.status(200).json({ success: true, data: { invoice: invoice.toPublicJSON() } });
+  res.status(200).json({ success: true, data: await withGstPolicy(invoice) });
 });
 
 export const update = asyncHandler(async (req, res) => {
@@ -16,7 +25,7 @@ export const update = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     message: 'Invoice updated',
-    data: { invoice: invoice.toPublicJSON() },
+    data: await withGstPolicy(invoice),
   });
 });
 
@@ -25,7 +34,7 @@ export const recordPayment = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     message: 'Payment recorded',
-    data: { invoice: invoice.toPublicJSON() },
+    data: await withGstPolicy(invoice),
   });
 });
 
@@ -34,7 +43,7 @@ export const finalize = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     message: 'Invoice closed',
-    data: { invoice: invoice.toPublicJSON() },
+    data: await withGstPolicy(invoice),
   });
 });
 

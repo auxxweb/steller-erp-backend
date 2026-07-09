@@ -130,6 +130,7 @@ const invoiceSchema = new mongoose.Schema(
 
 invoiceSchema.index({ branch: 1, status: 1, issueDate: -1 });
 invoiceSchema.index({ customer: 1, status: 1 });
+invoiceSchema.index({ rental: 1, status: 1 });
 invoiceSchema.index({ dueDate: 1, status: 1 });
 invoiceSchema.index({ 'customerSnapshot.name': 'text', invoiceNumber: 'text' });
 

@@ -1,4 +1,9 @@
-import { CUSTOMER_STATUS, RISK_LEVEL, RENTAL_STATUS } from '../models/constants/enums.js';
+import {
+  CUSTOMER_STATUS,
+  RISK_LEVEL,
+  RENTAL_STATUS,
+  RENTAL_TYPE,
+} from '../models/constants/enums.js';
 
 /**
  * Map numeric score to risk band.
@@ -16,6 +21,7 @@ export const computeRiskScore = ({
   customer,
   rentals = [],
   guarantorCount = 0,
+  prebookCancellationLimit = 2,
 }) => {
   const factors = [];
   let score = 50;
@@ -37,7 +43,9 @@ export const computeRiskScore = ({
   ];
   const overdueCount = rentals.filter((r) => r.status === RENTAL_STATUS.OVERDUE).length;
   const activeCount = rentals.filter((r) => activeStatuses.includes(r.status)).length;
-  const cancelledCount = rentals.filter((r) => r.status === RENTAL_STATUS.CANCELLED).length;
+  const cancelledPrebookCount = rentals.filter(
+    (r) => r.status === RENTAL_STATUS.CANCELLED && r.rentalType === RENTAL_TYPE.PREBOOK,
+  ).length;
   const completedCount = rentals.filter((r) =>
     [RENTAL_STATUS.RETURNED, RENTAL_STATUS.CLOSED].includes(r.status),
   ).length;
@@ -110,10 +118,15 @@ export const computeRiskScore = ({
     });
   }
 
-  if (cancelledCount >= 2) {
-    const impact = Math.min(15, cancelledCount * 5);
+  if (cancelledPrebookCount > prebookCancellationLimit) {
+    const overLimit = cancelledPrebookCount - prebookCancellationLimit;
+    const impact = Math.min(15, overLimit * 5);
     score += impact;
-    factors.push({ factor: 'cancellations', impact, detail: `${cancelledCount} cancelled rentals` });
+    factors.push({
+      factor: 'prebook_cancellations',
+      impact,
+      detail: `${cancelledPrebookCount} cancelled pre-booking(s); limit is ${prebookCancellationLimit}`,
+    });
   }
 
   if (customer.customerType === 'business' && customer.gstin) {
