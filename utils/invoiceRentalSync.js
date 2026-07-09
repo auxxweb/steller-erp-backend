@@ -28,7 +28,7 @@ export const buildInvoiceLineItemsFromRental = (items, taxRate) =>
     const productName = item.product?.name || 'Rental item';
     const serialLabel =
       item.productUnit && typeof item.productUnit === 'object'
-        ? item.productUnit.serialNumber
+        ? [item.productUnit.serialNumber, item.productUnit.uniqueCode].filter(Boolean).join(' · ')
         : null;
     const billAmount = rentalItemBillAmount(item);
 

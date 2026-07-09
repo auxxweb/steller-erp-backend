@@ -91,6 +91,7 @@ rentalItemSchema.methods.toPublicJSON = function toPublicJSON() {
         ? {
             id: productUnit._id,
             serialNumber: productUnit.serialNumber,
+            uniqueCode: productUnit.uniqueCode || null,
             status: productUnit.status,
           }
         : productUnit,

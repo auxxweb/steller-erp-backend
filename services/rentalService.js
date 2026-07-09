@@ -70,7 +70,7 @@ const RENTAL_POPULATE = [
 
 const ITEM_POPULATE = [
   { path: 'product', select: 'name sku pricing status' },
-  { path: 'productUnit', select: 'serialNumber status qrPayload' },
+  { path: 'productUnit', select: 'serialNumber uniqueCode status qrPayload' },
   { path: 'combo', select: 'name code' },
 ];
 

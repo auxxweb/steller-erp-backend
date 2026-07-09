@@ -114,7 +114,7 @@ const maybePersistInvoiceRepair = async (invoice, rental) => {
 
   const items = await RentalItem.find({ rental: rental._id || rental })
     .populate('product', 'name sku')
-    .populate('productUnit', 'serialNumber');
+    .populate('productUnit', 'serialNumber uniqueCode');
 
   if (!repairInvoiceFromRental(invoice, rental, items)) {
     await persistReconciledInvoice(invoice);
@@ -235,7 +235,7 @@ export const listInvoices = async (actor, query = {}) => {
       Rental.find({ _id: { $in: zeroTotalRentalIds } }).select('amounts taxRate').lean(),
       RentalItem.find({ rental: { $in: zeroTotalRentalIds } })
         .populate('product', 'name sku')
-        .populate('productUnit', 'serialNumber')
+        .populate('productUnit', 'serialNumber uniqueCode')
         .lean(),
     ]);
     rentals.forEach((r) => rentalsById.set(r._id.toString(), r));
@@ -320,7 +320,7 @@ export const buildDraftInvoiceForRental = async (rental, actor) => {
 
   const items = await RentalItem.find({ rental: rental._id })
     .populate('product', 'name sku')
-    .populate('productUnit', 'serialNumber');
+    .populate('productUnit', 'serialNumber uniqueCode');
   const branch = rental.branch?._id ? rental.branch : await Branch.findById(rental.branch);
   const branchCode = branch?.code || 'BR';
   const orgSettings = await getOrganizationSettings();
