@@ -276,6 +276,7 @@ export const deleteCombo = async (id, actor) => {
 
 /**
  * Used by rental engine — expand combo to priced line items.
+ * @param itemOverrides — optional [{ product, quantity }] to keep/reduce combo products
  */
 export const buildComboRentalLines = async ({
   comboId,
@@ -283,16 +284,57 @@ export const buildComboRentalLines = async ({
   scheduledStartAt,
   scheduledEndAt,
   rateType = 'daily',
+  itemOverrides = null,
 }) => {
   const combo = await Combo.findById(comboId).populate({ path: 'branch', select: 'code' });
   if (!combo) throw new AppError('Combo not found', 404);
   if (combo.status !== COMBO_STATUS.ACTIVE) {
     throw new AppError('Combo is not active', 400);
   }
-  const products = await loadProductsForCombo(combo);
+
+  const baseItems = (combo.items || []).map((entry) =>
+    typeof entry.toObject === 'function' ? entry.toObject() : { ...entry },
+  );
+
+  let workingItems = baseItems;
+
+  if (Array.isArray(itemOverrides)) {
+    if (!itemOverrides.length) {
+      return [];
+    }
+
+    const comboByProduct = new Map(
+      baseItems.map((entry) => {
+        const pid = entry.product?._id?.toString() || entry.product?.toString();
+        return [pid, entry];
+      }),
+    );
+
+    workingItems = [];
+    for (const row of itemOverrides) {
+      const pid = row.product?.toString?.() || String(row.product || '');
+      const template = comboByProduct.get(pid);
+      if (!template) {
+        throw new AppError('One or more products are not part of this combo', 400);
+      }
+      const qty = Math.max(0, Number(row.quantity) || 0);
+      if (qty < 1) continue;
+      const maxQty = Math.max(1, Number(template.quantity) || 1);
+      workingItems.push({
+        ...template,
+        quantity: Math.min(qty, maxQty),
+      });
+    }
+
+    if (!workingItems.length) {
+      return [];
+    }
+  }
+
+  const products = await loadProductsForCombo({ ...combo.toObject(), items: workingItems });
   const durationDays = computeDurationDays(scheduledStartAt, scheduledEndAt);
   const pricing = computeComboPricing({
-    combo,
+    combo: { ...combo.toObject(), items: workingItems },
     products,
     durationDays,
     rateType,

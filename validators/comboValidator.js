@@ -5,9 +5,6 @@ const isValidObjectId = (value) =>
 
 const RATE_FIELDS = ['dailyRate', 'weeklyRate', 'monthlyRate'];
 
-const itemHasRate = (pricing = {}) =>
-  RATE_FIELDS.some((key) => pricing[key] != null && Number(pricing[key]) > 0);
-
 const validateItems = (items, errors) => {
   if (!items?.length) {
     errors.push('At least one product is required');
@@ -20,17 +17,12 @@ const validateItems = (items, errors) => {
     if (item.quantity !== undefined && (Number.isNaN(Number(item.quantity)) || item.quantity < 1)) {
       errors.push(`items[${idx}].quantity must be at least 1`);
     }
-    if (!itemHasRate(item.pricing)) {
-      errors.push(
-        `items[${idx}] needs at least one rental rate (daily, weekly, or monthly)`,
-      );
-    }
     if (item.pricing) {
       RATE_FIELDS.forEach((field) => {
-        if (
-          item.pricing[field] !== undefined &&
-          (Number.isNaN(Number(item.pricing[field])) || item.pricing[field] < 0)
-        ) {
+        if (item.pricing[field] === undefined || item.pricing[field] === null || item.pricing[field] === '') {
+          return;
+        }
+        if (Number.isNaN(Number(item.pricing[field])) || Number(item.pricing[field]) < 0) {
           errors.push(`items[${idx}].pricing.${field} must be a non-negative number`);
         }
       });
@@ -41,10 +33,6 @@ const validateItems = (items, errors) => {
 const validateLegacyPricing = (pricing, errors) => {
   if (!pricing) {
     errors.push('Combo pricing is required');
-    return;
-  }
-  if (!itemHasRate(pricing)) {
-    errors.push('At least one rental rate (daily, weekly, or monthly) is required');
   }
 };
 

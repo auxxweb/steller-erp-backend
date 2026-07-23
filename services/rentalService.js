@@ -110,6 +110,32 @@ const buildRentalFilter = async (actor, query = {}) => {
     filter.rentalType = query.rentalType;
   }
 
+  // Returns queue: only rentals that already left the shop (exclude late-pickup overdue).
+  if (query.requireStarted === true || query.requireStarted === 'true') {
+    filter.$and = [
+      ...(filter.$and || []),
+      {
+        $or: [
+          { actualStartAt: { $ne: null } },
+          { pickedUpAt: { $ne: null } },
+        ],
+      },
+    ];
+  }
+
+  // Pickup queue: exclude gear-out overdue (already started) from late-pickup overdue.
+  if (query.awaitingPickup === true || query.awaitingPickup === 'true') {
+    filter.$and = [
+      ...(filter.$and || []),
+      {
+        $and: [
+          { $or: [{ actualStartAt: null }, { actualStartAt: { $exists: false } }] },
+          { $or: [{ pickedUpAt: null }, { pickedUpAt: { $exists: false } }] },
+        ],
+      },
+    ];
+  }
+
   if (query.period) {
     const dateField = ['createdAt', 'scheduledStartAt', 'scheduledEndAt'].includes(query.dateField)
       ? query.dateField
@@ -181,14 +207,37 @@ const buildRentalFilter = async (actor, query = {}) => {
   return filter;
 };
 
+/**
+ * Mark rentals overdue when:
+ * - Gear is out (active/picked_up) past scheduled return, or
+ * - Prebook is still reserved/confirmed past scheduled pickup or reservation hold.
+ * Late pickup stays pickable — reservation expiry must not block pickup.
+ */
 export const syncRentalOverdueStatus = async (rental) => {
-  if (
-    ![RENTAL_STATUS.ACTIVE, RENTAL_STATUS.PICKED_UP].includes(rental.status)
-  ) {
+  if (rental.status === RENTAL_STATUS.OVERDUE) return rental;
+
+  const now = new Date();
+
+  if ([RENTAL_STATUS.ACTIVE, RENTAL_STATUS.PICKED_UP].includes(rental.status)) {
+    if (!rental.scheduledEndAt || now <= new Date(rental.scheduledEndAt)) {
+      return rental;
+    }
+    rental.status = RENTAL_STATUS.OVERDUE;
+    await rental.save();
     return rental;
   }
 
-  if (new Date() > new Date(rental.scheduledEndAt)) {
+  if (
+    [RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED].includes(rental.status) &&
+    rental.rentalType === RENTAL_TYPE.PREBOOK
+  ) {
+    const pastScheduledStart =
+      rental.scheduledStartAt && now > new Date(rental.scheduledStartAt);
+    const pastReservationHold =
+      rental.reservationExpiresAt &&
+      now > new Date(rental.reservationExpiresAt);
+    if (!pastScheduledStart && !pastReservationHold) return rental;
+
     rental.status = RENTAL_STATUS.OVERDUE;
     await rental.save();
   }
@@ -196,14 +245,29 @@ export const syncRentalOverdueStatus = async (rental) => {
   return rental;
 };
 
-const assertReservationNotExpired = (rental) => {
-  if (
-    rental.status === RENTAL_STATUS.RESERVED &&
-    rental.reservationExpiresAt &&
-    new Date() > new Date(rental.reservationExpiresAt)
-  ) {
-    throw new AppError('Reservation has expired — re-reserve or cancel', 409);
-  }
+/** Bulk sync so list/queue views show overdue without opening each rental. */
+export const syncOverdueRentalsBulk = async () => {
+  const now = new Date();
+
+  await Rental.updateMany(
+    {
+      status: { $in: [RENTAL_STATUS.ACTIVE, RENTAL_STATUS.PICKED_UP] },
+      scheduledEndAt: { $lt: now },
+    },
+    { $set: { status: RENTAL_STATUS.OVERDUE } },
+  );
+
+  await Rental.updateMany(
+    {
+      status: { $in: [RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED] },
+      rentalType: RENTAL_TYPE.PREBOOK,
+      $or: [
+        { scheduledStartAt: { $lt: now } },
+        { reservationExpiresAt: { $lt: now } },
+      ],
+    },
+    { $set: { status: RENTAL_STATUS.OVERDUE } },
+  );
 };
 
 const loadRentalForActor = async (id, actor) => {
@@ -324,11 +388,13 @@ export const resolveRentalSchedule = (payload) => {
 
 /**
  * Expand combo + line items into normalized booking lines.
+ * @param comboItems — optional adjusted combo composition [{ product, quantity }]
  */
 export const buildBookingLines = async ({
   branchId,
   comboId,
   items = [],
+  comboItems = null,
   comboUnits = [],
   scheduledStartAt,
   scheduledEndAt,
@@ -343,6 +409,7 @@ export const buildBookingLines = async ({
       scheduledStartAt,
       scheduledEndAt,
       rateType,
+      itemOverrides: comboItems,
     });
     comboLines = applyComboUnitAssignments(comboLines, comboUnits);
     lines.push(...comboLines);
@@ -378,6 +445,7 @@ export const checkAvailability = async (payload, actor) => {
     branchId: fulfillmentBranchId,
     comboId: payload.combo,
     items: payload.items || [],
+    comboItems: payload.comboItems || null,
     comboUnits: payload.comboUnits || [],
     scheduledStartAt: startAt,
     scheduledEndAt: endAt,
@@ -392,7 +460,7 @@ export const checkAvailability = async (payload, actor) => {
     branchId: fulfillmentBranchId,
     startAt,
     endAt,
-    combo: payload.combo,
+    combo: null,
     lines,
     excludeRentalId: payload.excludeRentalId,
   });
@@ -488,6 +556,7 @@ export const listRentals = async (query, actor) => {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(200, Math.max(1, Number(query.limit) || 10));
   const skip = (page - 1) * limit;
+  await syncOverdueRentalsBulk();
   const filter = await buildRentalFilter(actor, query);
   const sortField = query.sortBy || 'scheduledStartAt';
   const sortOrder = query.sortOrder === 'asc' ? 1 : -1;
@@ -564,6 +633,7 @@ export const createRental = async (payload, actor) => {
     branchId,
     comboId: payload.combo,
     items: payload.items || [],
+    comboItems: payload.comboItems || null,
     comboUnits: payload.comboUnits || [],
     scheduledStartAt: startAt,
     scheduledEndAt: endAt,
@@ -708,12 +778,17 @@ export const reserveRental = async (id, actor, { ttlMinutes } = {}) => {
   const availability = await checkAvailability(
     {
       branch: rental.branch._id || rental.branch,
+      rentalType: rental.rentalType,
       scheduledStartAt: rental.scheduledStartAt,
       scheduledEndAt: rental.scheduledEndAt,
+      // Use already-saved lines (includes adjusted combo + extras). Do not pass combo
+      // or buildBookingLines would expand the full combo again and duplicate items.
       items: items.map((i) => ({
         product: i.product._id || i.product,
         quantity: i.quantity,
         productUnit: i.productUnit?._id || i.productUnit,
+        rateType: i.rateType,
+        unitRate: i.unitRate,
       })),
       excludeRentalId: rental._id,
     },
@@ -769,7 +844,17 @@ export const pickupRental = async (id, actor, payload = {}) => {
     );
   }
 
-  assertReservationNotExpired(rental);
+  // Overdue after return date (gear already out) cannot be "picked up" again.
+  if (
+    rental.status === RENTAL_STATUS.OVERDUE &&
+    (rental.actualStartAt || rental.pickedUpAt)
+  ) {
+    throw new AppError(
+      'This rental is already out. Use the return flow instead.',
+      400,
+    );
+  }
+
   assertRentalTransition(rental.status, RENTAL_STATUS.PICKED_UP);
 
   const items = await loadRentalItems(rental._id);
@@ -791,6 +876,7 @@ export const pickupRental = async (id, actor, payload = {}) => {
     rental.actualStartAt = payload.actualStartAt
       ? new Date(payload.actualStartAt)
       : new Date();
+    rental.reservationExpiresAt = null;
     rental.updatedBy = actor._id;
     await rental.save({ session });
 
@@ -954,7 +1040,19 @@ export const cancelRental = async (id, actor, reason) => {
     throw new AppError('Only pre-bookings can be cancelled from the booking workflow', 400);
   }
 
-  if (![RENTAL_STATUS.DRAFT, RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED].includes(rental.status)) {
+  const cancellableBeforePickup = [
+    RENTAL_STATUS.DRAFT,
+    RENTAL_STATUS.RESERVED,
+    RENTAL_STATUS.CONFIRMED,
+    RENTAL_STATUS.OVERDUE,
+  ];
+  if (!cancellableBeforePickup.includes(rental.status)) {
+    throw new AppError('Pre-booking can only be cancelled before pickup', 400);
+  }
+  if (
+    rental.status === RENTAL_STATUS.OVERDUE &&
+    (rental.actualStartAt || rental.pickedUpAt)
+  ) {
     throw new AppError('Pre-booking can only be cancelled before pickup', 400);
   }
 

@@ -107,7 +107,9 @@ export const countAllocatedProductQuantity = async ({
 };
 
 /**
- * List unit IDs available for allocation in a window.
+ * List units free for a booking window (date-overlap based).
+ * Currently rented units are included when the window does not overlap their rental.
+ * @param requireAssignableStatus — when true, only AVAILABLE/RESERVED (immediate pickup/assign)
  * @param locationBranchId — optional: only units physically at this branch
  */
 export const findAvailableUnits = async ({
@@ -117,6 +119,7 @@ export const findAvailableUnits = async ({
   quantity = 1,
   excludeRentalId = null,
   locationBranchId = null,
+  requireAssignableStatus = false,
 }) => {
   const busyIds = await findBusyUnitIds({
     startAt,
@@ -127,7 +130,7 @@ export const findAvailableUnits = async ({
   const units = await ProductUnit.find({
     ...buildActiveUnitQuery(productId, {
       locationBranchId,
-      assignableOnly: true,
+      assignableOnly: requireAssignableStatus,
     }),
     _id: { $nin: busyIds },
   })
@@ -136,6 +139,88 @@ export const findAvailableUnits = async ({
     .lean();
 
   return units;
+};
+
+const formatConflictDate = (value) => {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+/**
+ * Overlapping bookings for a product in a window — used for pickup-after-return messages.
+ */
+export const findProductScheduleConflicts = async ({
+  productId,
+  startAt,
+  endAt,
+  excludeRentalId = null,
+}) => {
+  const rentalIds = await findOverlappingRentalIds({
+    startAt,
+    endAt,
+    excludeRentalId,
+  });
+
+  if (!rentalIds.length) {
+    return { conflicts: [], earliestFreeAt: null };
+  }
+
+  const productObjectId = mongoose.Types.ObjectId.isValid(productId)
+    ? new mongoose.Types.ObjectId(productId)
+    : productId;
+
+  const items = await RentalItem.find({
+    rental: { $in: rentalIds },
+    product: productObjectId,
+    status: { $in: RENTAL_ITEM_BLOCKING_STATUSES },
+  })
+    .select('rental')
+    .lean();
+
+  const conflictingRentalIds = [...new Set(items.map((i) => i.rental.toString()))];
+  if (!conflictingRentalIds.length) {
+    return { conflicts: [], earliestFreeAt: null };
+  }
+
+  const rentals = await Rental.find({ _id: { $in: conflictingRentalIds } })
+    .select('rentalNumber scheduledStartAt scheduledEndAt status')
+    .sort({ scheduledEndAt: 1 })
+    .lean();
+
+  const conflicts = rentals.map((r) => ({
+    rentalId: r._id,
+    rentalNumber: r.rentalNumber,
+    status: r.status,
+    scheduledStartAt: r.scheduledStartAt,
+    scheduledEndAt: r.scheduledEndAt,
+  }));
+
+  const latestEnd = conflicts.reduce((max, c) => {
+    const t = new Date(c.scheduledEndAt).getTime();
+    return Number.isNaN(t) ? max : Math.max(max, t);
+  }, 0);
+
+  return {
+    conflicts,
+    earliestFreeAt: latestEnd ? new Date(latestEnd) : null,
+  };
+};
+
+export const buildScheduleConflictMessage = ({ earliestFreeAt, productName = null } = {}) => {
+  const when = formatConflictDate(earliestFreeAt);
+  const subject = productName ? `"${productName}"` : 'This product';
+  if (when) {
+    return `${subject} is already rented until ${when}. Set pickup time after the return time.`;
+  }
+  return `${subject} is already booked for overlapping dates. Change the pickup time to after the existing return time.`;
 };
 
 /**
@@ -170,6 +255,23 @@ export const validateProductAvailability = async ({
     locationBranchId,
   });
 
+  const isAvailable = availableCount >= quantity && availableUnits.length >= quantity;
+
+  let error = null;
+  let earliestFreeAt = null;
+  if (!isAvailable && allocated > 0) {
+    const conflicts = await findProductScheduleConflicts({
+      productId,
+      startAt,
+      endAt,
+      excludeRentalId,
+    });
+    earliestFreeAt = conflicts.earliestFreeAt;
+    error = buildScheduleConflictMessage({ earliestFreeAt });
+  } else if (!isAvailable) {
+    error = `Insufficient stock for selected dates (${availableCount} available, ${quantity} needed)`;
+  }
+
   return {
     productId,
     requested: quantity,
@@ -177,6 +279,8 @@ export const validateProductAvailability = async ({
     allocatedInWindow: allocated,
     availableCount,
     assignableUnits: availableUnits,
-    isAvailable: availableCount >= quantity && availableUnits.length >= quantity,
+    isAvailable,
+    earliestFreeAt,
+    error,
   };
 };

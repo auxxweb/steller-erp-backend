@@ -13,6 +13,8 @@ import {
   countAllocatedProductQuantity,
   findAvailableUnits,
   validateProductAvailability,
+  findProductScheduleConflicts,
+  buildScheduleConflictMessage,
 } from '../utils/rentalAvailability.js';
 import { validateComboAvailability } from '../utils/comboAvailability.js';
 
@@ -23,15 +25,20 @@ export {
   countAllocatedProductQuantity,
   findAvailableUnits,
   validateProductAvailability,
+  findProductScheduleConflicts,
+  buildScheduleConflictMessage,
   validateComboAvailability,
 };
 
-/** Unit statuses that never count as rentable */
+/**
+ * Unit statuses that never count as rentable for a future booking window.
+ * RENTED is intentionally excluded — date overlap decides whether a rented unit
+ * can be prebooked for a later pickup.
+ */
 export const UNAVAILABLE_UNIT_STATUSES = [
   PRODUCT_UNIT_STATUS.MAINTENANCE,
   PRODUCT_UNIT_STATUS.RETIRED,
   PRODUCT_UNIT_STATUS.LOST,
-  PRODUCT_UNIT_STATUS.RENTED,
 ];
 
 const productUnitIds = async (productId, locationBranchId = null) => {
@@ -113,26 +120,40 @@ export const checkProductAvailability = async ({
       locationBranchId: location,
     });
 
-    const unitBlocked =
-      busyIds.includes(unit._id.toString()) ||
-      maintenanceIds.includes(unit._id.toString()) ||
-      UNAVAILABLE_UNIT_STATUSES.includes(unit.status);
+    const permanentlyUnavailable = UNAVAILABLE_UNIT_STATUSES.includes(unit.status);
+    const busyInWindow = busyIds.includes(unit._id.toString());
+    const inMaintenance = maintenanceIds.includes(unit._id.toString());
 
-    const assignable =
-      !unitBlocked &&
-      [PRODUCT_UNIT_STATUS.AVAILABLE, PRODUCT_UNIT_STATUS.RESERVED].includes(unit.status);
+    let error = null;
+    let earliestFreeAt = null;
+    if (permanentlyUnavailable) {
+      error = `Unit is ${unit.status} and cannot be rented`;
+    } else if (busyInWindow || inMaintenance) {
+      const conflicts = await findProductScheduleConflicts({
+        productId,
+        startAt,
+        endAt,
+        excludeRentalId,
+      });
+      earliestFreeAt = conflicts.earliestFreeAt;
+      error = buildScheduleConflictMessage({ earliestFreeAt });
+    }
+
+    const assignable = !permanentlyUnavailable && !busyInWindow && !inMaintenance;
 
     return {
       productId,
       productUnitId,
       requested: quantity,
       totalUnits: 1,
-      allocatedInWindow: busyIds.includes(unit._id.toString()) ? 1 : 0,
+      allocatedInWindow: busyInWindow ? 1 : 0,
       availableCount: assignable ? 1 : 0,
       assignableUnits: assignable ? [unit] : [],
-      maintenanceBlocked: maintenanceIds.includes(unit._id.toString()) ? 1 : 0,
-      unavailableUnitCount: UNAVAILABLE_UNIT_STATUSES.includes(unit.status) ? 1 : 0,
+      maintenanceBlocked: inMaintenance ? 1 : 0,
+      unavailableUnitCount: permanentlyUnavailable ? 1 : 0,
       isAvailable: assignable && quantity <= 1,
+      earliestFreeAt,
+      error,
     };
   }
 
@@ -172,16 +193,38 @@ export const checkProductAvailability = async ({
   );
 
   const effectiveAvailable = Math.max(0, base.availableCount - maintenanceIds.length);
+  const isAvailable =
+    base.isAvailable &&
+    assignableUnits.length >= quantity &&
+    effectiveAvailable >= quantity;
+
+  let error = null;
+  let earliestFreeAt = null;
+  if (!isAvailable) {
+    const conflicts = await findProductScheduleConflicts({
+      productId,
+      startAt,
+      endAt,
+      excludeRentalId,
+    });
+    earliestFreeAt = conflicts.earliestFreeAt;
+    if (conflicts.conflicts.length > 0) {
+      error = buildScheduleConflictMessage({ earliestFreeAt });
+    } else if (unavailableUnits > 0 && effectiveAvailable < quantity) {
+      error = 'Not enough units available (some are in maintenance, retired, or lost)';
+    } else {
+      error = `Insufficient stock for selected dates (${effectiveAvailable} available, ${quantity} needed)`;
+    }
+  }
 
   return {
     ...base,
     assignableUnits,
     maintenanceBlocked: maintenanceIds.length,
     unavailableUnitCount: unavailableUnits,
-    isAvailable:
-      base.isAvailable &&
-      assignableUnits.length >= quantity &&
-      effectiveAvailable >= quantity,
+    isAvailable,
+    earliestFreeAt,
+    error,
   };
 };
 

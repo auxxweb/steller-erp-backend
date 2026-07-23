@@ -21,20 +21,22 @@ export const durationMultiplier = (durationDays, rateType) => {
 
 const RATE_FIELDS = ['dailyRate', 'weeklyRate', 'monthlyRate'];
 
+/** True when the item has any rate field set (including explicit 0). */
 export const itemHasPricing = (entry) => {
   const p = entry?.pricing || {};
-  return RATE_FIELDS.some((key) => Number(p[key]) > 0);
+  return RATE_FIELDS.some((key) => p[key] != null && p[key] !== '');
 };
 
-/** Sum item rates × quantity into combo-level totals (for display / list views). */
+/** Sum item rates × quantity into combo-level totals (includes explicit 0). */
 export const aggregateComboPricingFromItems = (items = []) => {
   const totals = { dailyRate: 0, weeklyRate: 0, monthlyRate: 0 };
   for (const entry of items) {
     const qty = Math.max(1, entry.quantity || 1);
     const p = entry.pricing || {};
     RATE_FIELDS.forEach((key) => {
+      if (p[key] === '' || p[key] == null) return;
       const val = Number(p[key]);
-      if (!Number.isNaN(val) && val > 0) totals[key] += val * qty;
+      if (!Number.isNaN(val) && val >= 0) totals[key] += val * qty;
     });
   }
   return totals;
@@ -128,13 +130,7 @@ export const computeComboPricing = ({
     const productId = entry.product?._id?.toString() || entry.product?.toString();
     const product = productMap.get(productId);
     const qty = Math.max(1, entry.quantity || 1);
-    const unitRate = resolveUnitRate(entry.pricing || {}, rateType);
-    if (!unitRate || unitRate <= 0) {
-      throw new AppError(
-        `${product?.name || 'Product'} has no ${rateType} rate configured in this combo`,
-        400,
-      );
-    }
+    const unitRate = Number(resolveUnitRate(entry.pricing || {}, rateType)) || 0;
     const lineSubtotal = Math.round(unitRate * qty * mult * 100) / 100;
     bundleSubtotal += lineSubtotal;
 

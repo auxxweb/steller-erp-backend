@@ -59,7 +59,8 @@ export const allocateUnitsForRental = async ({
 
       if (!availability.isAvailable) {
         throw new AppError(
-          `Insufficient stock for product (${availability.availableCount} available, ${item.quantity} requested)`,
+          availability.error ||
+            `Insufficient stock for product (${availability.availableCount} available, ${item.quantity} requested)`,
           409,
         );
       }
@@ -86,6 +87,7 @@ export const allocateUnitsForRental = async ({
         endAt,
         quantity: 1,
         excludeRentalId: rental._id,
+        requireAssignableStatus: true,
       });
 
       const pick = candidates.find((u) => !busyIds.includes(u._id.toString()));
@@ -196,6 +198,7 @@ export const assignUnitsAtPickup = async ({
         endAt,
         quantity: item.quantity,
         excludeRentalId: rental._id,
+        requireAssignableStatus: true,
       });
       if (units.length < item.quantity) {
         throw new AppError(

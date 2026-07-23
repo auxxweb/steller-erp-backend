@@ -40,6 +40,17 @@ const validateLineItems = (items, errors, { required = true } = {}) => {
   });
 };
 
+const validateComboItems = (comboItems, errors) => {
+  comboItems.forEach((item, idx) => {
+    if (!isValidObjectId(item.product)) {
+      errors.push(`comboItems[${idx}].product is invalid`);
+    }
+    if (item.quantity !== undefined && (Number.isNaN(Number(item.quantity)) || item.quantity < 1)) {
+      errors.push(`comboItems[${idx}].quantity must be at least 1`);
+    }
+  });
+};
+
 export const validateCreateRental = (body) => {
   const errors = [];
 
@@ -70,15 +81,31 @@ export const validateCreateRental = (body) => {
         }
       });
     }
-  } else if (!body.items?.length) {
-    validateLineItems([], errors, { required: false });
-    if (body.rentalType === RENTAL_TYPE.DIRECT) {
+  } else {
+    if (Array.isArray(body.comboItems)) {
+      validateComboItems(body.comboItems, errors);
+    }
+    if (body.items?.length) {
+      validateLineItems(body.items, errors, { required: false });
+      if (body.rentalType === RENTAL_TYPE.DIRECT) {
+        body.items.forEach((item, idx) => {
+          const qty = Number(item.quantity) || 1;
+          if (qty === 1 && !item.productUnit) {
+            errors.push(`items[${idx}].productUnit is required for direct rental`);
+          }
+        });
+      }
+    }
+    const hasComboComposition =
+      !Array.isArray(body.comboItems) || body.comboItems.length > 0;
+    if (!hasComboComposition && !body.items?.length) {
+      errors.push('At least one combo product or extra product is required');
+    }
+    if (body.rentalType === RENTAL_TYPE.DIRECT && hasComboComposition) {
       validateComboUnits(body.comboUnits, errors, { required: true });
     } else if (body.comboUnits?.length) {
       validateComboUnits(body.comboUnits, errors);
     }
-  } else {
-    validateLineItems(body.items, errors, { required: false });
   }
 
   if (body.taxRate !== undefined && (Number.isNaN(Number(body.taxRate)) || body.taxRate < 0)) {
