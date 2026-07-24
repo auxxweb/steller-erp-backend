@@ -14,6 +14,8 @@ import { syncCustomerOutstandingBalance } from '../utils/customerBalance.js';
 import {
   applyEmployeeInvoiceScope,
   assertEmployeeInvoiceAccess,
+  toBranchObjectId,
+  branchRefIdString,
 } from '../utils/employeeScope.js';
 import { generateDocumentNumber } from '../utils/documentNumber.js';
 import { recalculateInvoiceAmounts, sumInvoicePayments, hasRecordedPayments } from '../utils/invoiceCalculations.js';
@@ -192,8 +194,14 @@ const syncInvoiceStatusFromAmounts = (invoice) => {
 
 export const listInvoices = async (actor, query = {}) => {
   const filter = {};
-  if (actor.role !== ROLES.SUPER_ADMIN) filter.branch = actor.branch;
-  else if (query.branch) filter.branch = query.branch;
+  if (actor.role !== ROLES.SUPER_ADMIN) {
+    const branchId = toBranchObjectId(actor.branch);
+    if (!branchId) throw new AppError('No branch assigned to your account', 403);
+    filter.branch = branchId;
+  } else if (query.branch) {
+    const branchId = toBranchObjectId(query.branch);
+    if (branchId) filter.branch = branchId;
+  }
 
   if (query.status) filter.status = query.status;
   if (query.customer) filter.customer = query.customer;
@@ -270,8 +278,9 @@ export const listInvoices = async (actor, query = {}) => {
 export const getInvoiceById = async (id, actor) => {
   const invoice = await Invoice.findById(id).populate(POPULATE);
   if (!invoice) throw new AppError('Invoice not found', 404);
-  const branchId = invoice.branch?._id?.toString() || invoice.branch?.toString();
-  if (actor.role !== ROLES.SUPER_ADMIN && branchId !== actor.branch?.toString()) {
+  const invoiceBranch = branchRefIdString(invoice.branch);
+  const actorBranch = branchRefIdString(actor.branch);
+  if (actor.role !== ROLES.SUPER_ADMIN && invoiceBranch !== actorBranch) {
     throw new AppError('Access denied', 403);
   }
   assertEmployeeInvoiceAccess(invoice, actor);

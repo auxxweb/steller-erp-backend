@@ -7,8 +7,9 @@ import Branch from '../models/Branch.js';
 import User from '../models/User.js';
 import { RENTAL_STATUS, ROLES, USER_STATUS, COMMON_INVENTORY_BRANCH_CODE } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
+import { OUT_ON_RENT_STATUSES } from '../utils/rentalConstants.js';
 import { getMyBranch } from './branchService.js';
-import { applyEmployeeRentalScope } from '../utils/employeeScope.js';
+import { applyEmployeeRentalScope, toBranchObjectId } from '../utils/employeeScope.js';
 
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 
@@ -20,10 +21,26 @@ const addDays = (d, n) => {
 
 const branchFilter = (actor) => {
   if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
-    return actor.branch ? { branch: actor.branch } : null;
+    const branchId = toBranchObjectId(actor.branch);
+    return branchId ? { branch: branchId } : null;
   }
   return {};
 };
+
+/** Gear that has left the shop — excludes reserved/confirmed bookings. */
+const outOnRentFilter = (base = {}) => ({
+  ...base,
+  status: { $in: OUT_ON_RENT_STATUSES },
+  $and: [
+    ...(base.$and || []),
+    {
+      $or: [
+        { actualStartAt: { $ne: null } },
+        { pickedUpAt: { $ne: null } },
+      ],
+    },
+  ],
+});
 
 const assertBranch = (actor) => {
   const f = branchFilter(actor);
@@ -216,9 +233,7 @@ async function getSuperAdminDashboard(actor) {
     recentActivity({ rentalMatch, invoiceMatch, includeSales: true }),
   ]);
 
-  const activeRentals = await Rental.countDocuments({
-    status: { $in: [RENTAL_STATUS.ACTIVE, RENTAL_STATUS.PICKED_UP, RENTAL_STATUS.OVERDUE, RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED] },
-  });
+  const activeRentals = await Rental.countDocuments(outOnRentFilter(rentalMatch));
 
   return {
     role: actor.role,
@@ -254,10 +269,7 @@ async function getBranchAdminDashboard(actor) {
     User.countDocuments({ branch: match.branch, status: { $ne: USER_STATUS.INACTIVE } }),
     Product.countDocuments({ branch: match.branch }),
     Customer.countDocuments({ branch: match.branch }),
-    Rental.countDocuments({
-      ...match,
-      status: { $in: [RENTAL_STATUS.ACTIVE, RENTAL_STATUS.PICKED_UP, RENTAL_STATUS.OVERDUE, RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED] },
-    }),
+    Rental.countDocuments(outOnRentFilter(match)),
     Rental.countDocuments({ ...match, createdAt: { $gte: monthStart } }),
     Invoice.aggregate([
       { $match: { ...match, issueDate: { $gte: monthStart } } },
@@ -290,17 +302,7 @@ async function getEmployeeDashboard(actor) {
   const rentalMatch = await applyEmployeeRentalScope({ ...match }, actor);
   const invoiceMatch = { ...match };
 
-  const activeStatuses = {
-    status: {
-      $in: [
-        RENTAL_STATUS.ACTIVE,
-        RENTAL_STATUS.PICKED_UP,
-        RENTAL_STATUS.OVERDUE,
-        RENTAL_STATUS.RESERVED,
-        RENTAL_STATUS.CONFIRMED,
-      ],
-    },
-  };
+  const activeStatuses = outOnRentFilter();
 
   const [
     activeRentals,

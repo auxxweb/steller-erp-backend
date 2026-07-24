@@ -21,6 +21,8 @@ import { applyDatePeriodFilter } from '../utils/datePeriodFilters.js';
 import {
   applyEmployeeRentalScope,
   assertEmployeeRentalAccess,
+  toBranchObjectId,
+  branchRefIdString,
 } from '../utils/employeeScope.js';
 import { generateRentalNumber } from '../utils/rentalNumber.js';
 import {
@@ -42,6 +44,7 @@ import {
   DEFAULT_RESERVATION_TTL_MINUTES,
   RENTAL_BLOCKING_STATUSES,
   assertRentalTransition,
+  buildRentalOverviewBuckets,
 } from '../utils/rentalConstants.js';
 import {
   allocateUnitsForRental,
@@ -76,12 +79,14 @@ const ITEM_POPULATE = [
 
 export const resolveBranchId = (actor, branchFromPayload) => {
   if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
-    if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
-    return actor.branch;
+    const branchId = toBranchObjectId(actor.branch);
+    if (!branchId) throw new AppError('No branch assigned to your account', 403);
+    return branchId;
   }
   if (actor.role === ROLES.SUPER_ADMIN) {
-    if (!branchFromPayload) throw new AppError('branch is required', 400);
-    return branchFromPayload;
+    const branchId = toBranchObjectId(branchFromPayload);
+    if (!branchId) throw new AppError('branch is required', 400);
+    return branchId;
   }
   throw new AppError('You do not have permission for this action', 403);
 };
@@ -90,10 +95,12 @@ const buildRentalFilter = async (actor, query = {}) => {
   let filter = {};
 
   if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
-    if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
-    filter.branch = actor.branch;
+    const branchId = toBranchObjectId(actor.branch);
+    if (!branchId) throw new AppError('No branch assigned to your account', 403);
+    filter.branch = branchId;
   } else if (query.branch) {
-    filter.branch = query.branch;
+    const branchId = toBranchObjectId(query.branch);
+    if (branchId) filter.branch = branchId;
   }
 
   if (query.status) {
@@ -274,10 +281,11 @@ const loadRentalForActor = async (id, actor) => {
   const rental = await Rental.findById(id).populate(RENTAL_POPULATE);
   if (!rental) throw new AppError('Rental not found', 404);
 
-  const branchId = rental.branch?._id?.toString() || rental.branch?.toString();
+  const rentalBranchId = branchRefIdString(rental.branch);
+  const actorBranchId = branchRefIdString(actor.branch);
   const branchRoles = [ROLES.BRANCH_ADMIN, ROLES.EMPLOYEE];
 
-  if (branchRoles.includes(actor.role) && branchId !== actor.branch?.toString()) {
+  if (branchRoles.includes(actor.role) && rentalBranchId !== actorBranchId) {
     throw new AppError('You do not have access to this rental', 403);
   }
 
@@ -533,9 +541,10 @@ const createLineItems = async ({ rental, lines, durationDays, taxRate, session }
 export const getRentalStats = async (actor, query = {}) => {
   const filter = await buildRentalFilter(actor, query);
 
-  const [statusCounts, total] = await Promise.all([
+  const [statusCounts, total, overview] = await Promise.all([
     Rental.aggregate([{ $match: filter }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
     Rental.countDocuments(filter),
+    buildRentalOverviewBuckets(Rental, filter),
   ]);
 
   const byStatus = Object.values(RENTAL_STATUS).reduce((a, s) => ({ ...a, [s]: 0 }), {});
@@ -543,7 +552,17 @@ export const getRentalStats = async (actor, query = {}) => {
     if (_id) byStatus[_id] = count;
   });
 
-  return { total, byStatus };
+  return {
+    total,
+    byStatus,
+    overview: {
+      activeRentals: overview.activeRentals,
+      activeBookings: overview.activeBookings,
+      overdueReturns: overview.overdueReturns,
+      overduePickups: overview.overduePickups,
+      closed: overview.closed,
+    },
+  };
 };
 
 const rentalToPublicJSON = (rental) => {

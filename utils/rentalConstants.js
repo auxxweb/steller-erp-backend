@@ -1,6 +1,102 @@
 import { RENTAL_STATUS, RENTAL_ITEM_STATUS } from '../models/constants/enums.js';
 import AppError from './AppError.js';
 
+/** Statuses for gear that has left the shop (out on rent). */
+export const OUT_ON_RENT_STATUSES = [
+  RENTAL_STATUS.PICKED_UP,
+  RENTAL_STATUS.ACTIVE,
+  RENTAL_STATUS.OVERDUE,
+  RENTAL_STATUS.MAINTENANCE,
+  RENTAL_STATUS.PARTIALLY_RETURNED,
+];
+
+/** Prebook bookings still awaiting pickup (not overdue). */
+export const AWAITING_PICKUP_STATUSES = [
+  RENTAL_STATUS.RESERVED,
+  RENTAL_STATUS.CONFIRMED,
+];
+
+/** Finished jobs (returned or closed out). */
+export const CLOSED_RENTAL_STATUSES = [
+  RENTAL_STATUS.RETURNED,
+  RENTAL_STATUS.CLOSED,
+  RENTAL_STATUS.CANCELLED,
+];
+
+const mergeAnd = (match, extraClauses) => ({
+  ...match,
+  $and: [...(match.$and || []), ...extraClauses],
+});
+
+const startedClauses = [
+  {
+    $or: [{ actualStartAt: { $ne: null } }, { pickedUpAt: { $ne: null } }],
+  },
+];
+
+const notStartedClauses = [
+  { $or: [{ actualStartAt: null }, { actualStartAt: { $exists: false } }] },
+  { $or: [{ pickedUpAt: null }, { pickedUpAt: { $exists: false } }] },
+];
+
+/**
+ * Overview card buckets for rentals hub / dashboards.
+ * Splits overdue into return-overdue vs pickup-overdue.
+ */
+export const buildRentalOverviewBuckets = async (Rental, baseFilter = {}) => {
+  const match = baseFilter && Object.keys(baseFilter).length ? { ...baseFilter } : {};
+
+  const [
+    activeRentals,
+    activeBookings,
+    overdueReturns,
+    overduePickups,
+    closed,
+    total,
+  ] = await Promise.all([
+    Rental.countDocuments(
+      mergeAnd(
+        {
+          ...match,
+          status: {
+            $in: [
+              RENTAL_STATUS.PICKED_UP,
+              RENTAL_STATUS.ACTIVE,
+              RENTAL_STATUS.MAINTENANCE,
+              RENTAL_STATUS.PARTIALLY_RETURNED,
+            ],
+          },
+        },
+        startedClauses,
+      ),
+    ),
+    Rental.countDocuments({
+      ...match,
+      status: { $in: AWAITING_PICKUP_STATUSES },
+    }),
+    Rental.countDocuments(
+      mergeAnd({ ...match, status: RENTAL_STATUS.OVERDUE }, startedClauses),
+    ),
+    Rental.countDocuments(
+      mergeAnd({ ...match, status: RENTAL_STATUS.OVERDUE }, notStartedClauses),
+    ),
+    Rental.countDocuments({
+      ...match,
+      status: { $in: CLOSED_RENTAL_STATUSES },
+    }),
+    Rental.countDocuments(match),
+  ]);
+
+  return {
+    activeRentals,
+    activeBookings,
+    overdueReturns,
+    overduePickups,
+    closed,
+    total,
+  };
+};
+
 /** Statuses that hold inventory / block overlapping bookings */
 export const RENTAL_BLOCKING_STATUSES = [
   RENTAL_STATUS.RESERVED,

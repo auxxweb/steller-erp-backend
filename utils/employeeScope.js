@@ -1,25 +1,100 @@
+import mongoose from 'mongoose';
 import { ROLES } from '../models/constants/enums.js';
 import AppError from './AppError.js';
 
 /**
- * Sales staff see the same branch rental queue as branch admins.
- * Branch filtering is applied in buildRentalFilter / loadRentalForActor.
+ * Normalize branch ref (ObjectId | string | populated doc) to ObjectId or null.
  */
-export const applyEmployeeRentalScope = async (filter, _actor) => filter;
+export const toBranchObjectId = (branchRef) => {
+  if (branchRef == null || branchRef === '') return null;
+  if (branchRef instanceof mongoose.Types.ObjectId) return branchRef;
+  if (typeof branchRef === 'object') {
+    const raw = branchRef._id ?? branchRef.id;
+    if (raw == null || raw === '') return null;
+    if (raw instanceof mongoose.Types.ObjectId) return raw;
+    if (mongoose.Types.ObjectId.isValid(String(raw))) {
+      return new mongoose.Types.ObjectId(String(raw));
+    }
+    return null;
+  }
+  if (mongoose.Types.ObjectId.isValid(String(branchRef))) {
+    return new mongoose.Types.ObjectId(String(branchRef));
+  }
+  return null;
+};
 
-export const assertEmployeeRentalAccess = async (_rental, _actor) => {};
+export const branchRefIdString = (branchRef) => {
+  const id = toBranchObjectId(branchRef);
+  return id ? id.toString() : null;
+};
 
 /**
- * Sales staff see all branch invoices (not only ones they created).
- * Branch filtering is applied in listInvoices / getInvoiceById.
+ * Branch staff (employee + branch admin) share one rental queue for their branch.
+ * Never filter by createdBy / handledBy — jobs created by any teammate or super admin
+ * for this branch must be visible.
  */
-export const applyEmployeeInvoiceScope = (filter, _actor) => filter;
+export const applyEmployeeRentalScope = async (filter, actor) => {
+  if (actor.role !== ROLES.EMPLOYEE) return filter;
 
-export const assertEmployeeInvoiceAccess = (_invoice, _actor) => {};
+  const branchId = toBranchObjectId(actor.branch);
+  if (!branchId) {
+    throw new AppError('No branch assigned to your account', 403);
+  }
 
-/** @deprecated kept for dashboard stats if needed later */
+  // Ensure branch scope only (overwrite any accidental creator filters).
+  filter.branch = branchId;
+  delete filter.createdBy;
+  delete filter.handledBy;
+
+  return filter;
+};
+
+export const assertEmployeeRentalAccess = async (rental, actor) => {
+  if (actor.role !== ROLES.EMPLOYEE) return;
+
+  const actorBranch = branchRefIdString(actor.branch);
+  const rentalBranch = branchRefIdString(rental.branch);
+  if (!actorBranch) {
+    throw new AppError('No branch assigned to your account', 403);
+  }
+  if (rentalBranch !== actorBranch) {
+    throw new AppError('You do not have access to this rental', 403);
+  }
+};
+
+/**
+ * Branch staff see all invoices for their branch (not only ones they created).
+ */
+export const applyEmployeeInvoiceScope = (filter, actor) => {
+  if (actor.role !== ROLES.EMPLOYEE) return filter;
+
+  const branchId = toBranchObjectId(actor.branch);
+  if (!branchId) {
+    throw new AppError('No branch assigned to your account', 403);
+  }
+
+  filter.branch = branchId;
+  delete filter.createdBy;
+  return filter;
+};
+
+export const assertEmployeeInvoiceAccess = (invoice, actor) => {
+  if (actor.role !== ROLES.EMPLOYEE) return;
+
+  const actorBranch = branchRefIdString(actor.branch);
+  const invoiceBranch = branchRefIdString(invoice.branch);
+  if (!actorBranch) {
+    throw new AppError('No branch assigned to your account', 403);
+  }
+  if (invoiceBranch !== actorBranch) {
+    throw new AppError('You do not have access to this invoice', 403);
+  }
+};
+
+/** @deprecated use applyEmployeeRentalScope — kept for callers expecting branch-only scope */
 export const getEmployeeRentalScope = async (actor) => {
   if (actor.role !== ROLES.EMPLOYEE) return {};
-  if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
-  return { branch: actor.branch };
+  const branchId = toBranchObjectId(actor.branch);
+  if (!branchId) throw new AppError('No branch assigned to your account', 403);
+  return { branch: branchId };
 };

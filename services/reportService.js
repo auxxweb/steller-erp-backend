@@ -3,6 +3,7 @@ import Invoice from '../models/Invoice.js';
 import Customer from '../models/Customer.js';
 import { ROLES, RENTAL_TYPE, INVOICE_STATUS } from '../models/constants/enums.js';
 import { applyDatePeriodFilter, resolveDatePeriodRange } from '../utils/datePeriodFilters.js';
+import { toBranchObjectId } from '../utils/employeeScope.js';
 
 const RENTAL_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -62,9 +63,11 @@ const escapeRegex = (term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const applyBranchScope = (filter, actor, query) => {
   if (actor.role === ROLES.BRANCH_ADMIN || actor.role === ROLES.EMPLOYEE) {
-    filter.branch = actor.branch;
+    const branchId = toBranchObjectId(actor.branch);
+    if (branchId) filter.branch = branchId;
   } else if (query.branch) {
-    filter.branch = query.branch;
+    const branchId = toBranchObjectId(query.branch);
+    if (branchId) filter.branch = branchId;
   }
 };
 
