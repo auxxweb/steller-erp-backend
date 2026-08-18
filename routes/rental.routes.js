@@ -15,6 +15,8 @@ import {
   close,
   confirm,
   timeline,
+  extend,
+  replacePickupItems,
 } from '../controllers/rentalController.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { validateBody, validateQuery } from '../middleware/validate.js';
@@ -25,6 +27,9 @@ import {
   validateCheckAvailability,
   validateCancelRental,
   validatePickupRental,
+  validateReturnRental,
+  validateExtendRental,
+  validateReplacePickupItems,
 } from '../validators/rentalValidator.js';
 import { ROLES } from '../models/constants/enums.js';
 
@@ -49,7 +54,9 @@ router.post('/:id/confirm', rentalWrite, confirm);
 router.get('/:id/timeline', rentalRead, timeline);
 router.post('/:id/pickup', rentalOps, validateBody(validatePickupRental), pickup);
 router.post('/:id/activate', rentalWrite, activate);
-router.post('/:id/return', rentalOps, returnRental);
+router.post('/:id/return', rentalOps, validateBody(validateReturnRental), returnRental);
+router.post('/:id/extend', rentalWrite, validateBody(validateExtendRental), extend);
+router.patch('/:id/items', rentalWrite, validateBody(validateReplacePickupItems), replacePickupItems);
 router.post('/:id/maintenance', rentalWrite, maintenance);
 router.post('/:id/cancel', rentalWrite, validateBody(validateCancelRental), cancel);
 router.post('/:id/close', rentalWrite, close);

@@ -132,18 +132,11 @@ export const createUnitsBulk = asyncHandler(async (req, res) => {
 });
 
 export const lookupUnit = asyncHandler(async (req, res) => {
-  const unit = await productUnitService.lookupUnit(
-    {
-      unitId: req.query.unitId,
-      serialNumber: req.query.serialNumber,
-      qrPayload: req.query.qrPayload,
-    },
-    req.user,
-  );
+  const unit = await productUnitService.lookupUnitPublic(req.query, req.user);
 
   res.status(200).json({
     success: true,
-    data: { unit: unit.toPublicJSON() },
+    data: { unit },
   });
 });
 

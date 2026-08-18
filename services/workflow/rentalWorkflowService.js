@@ -277,6 +277,57 @@ export const workflowCancelRental = async (id, actor, reason, auditMeta = {}) =>
   return data;
 };
 
+export const workflowExtendRental = async (id, actor, payload, auditMeta = {}) => {
+  const before = await Rental.findById(id);
+  const data = await rentalService.extendRental(id, actor, payload);
+  const rental = await Rental.findById(id).populate('branch customer');
+
+  await withWorkflow({
+    rental,
+    event: 'rental_extended',
+    fromStatus: before.status,
+    toStatus: rental.status,
+    summary: `Rental ${rental.rentalNumber} extended to ${new Date(rental.scheduledEndAt).toISOString()}`,
+    metadata: { previousEndAt: before.scheduledEndAt, note: payload.note },
+    actor,
+  });
+
+  await recordAudit({
+    ...auditMeta,
+    action: 'update',
+    entity: 'Rental',
+    entityId: rental._id,
+    summary: `Extend rental — ${rental.rentalNumber}`,
+  });
+
+  return data;
+};
+
+export const workflowReplacePickupItems = async (id, actor, payload, auditMeta = {}) => {
+  const data = await rentalService.replacePickupItems(id, actor, payload);
+  const rental = await Rental.findById(id).populate('branch customer');
+
+  await withWorkflow({
+    rental,
+    event: 'pickup_items_updated',
+    fromStatus: rental.status,
+    toStatus: rental.status,
+    summary: `Pickup lines updated for ${rental.rentalNumber}`,
+    metadata: { itemCount: payload.items?.length },
+    actor,
+  });
+
+  await recordAudit({
+    ...auditMeta,
+    action: 'update',
+    entity: 'Rental',
+    entityId: rental._id,
+    summary: `Pickup items updated — ${rental.rentalNumber}`,
+  });
+
+  return data;
+};
+
 export const getRentalWorkflowTimeline = listRentalTimeline;
 
 // Re-export core rental operations for controllers

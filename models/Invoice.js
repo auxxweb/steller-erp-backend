@@ -181,6 +181,10 @@ invoiceSchema.methods.toPublicJSON = function toPublicJSON() {
     })),
     notes: this.notes,
     terms: this.terms,
+    createdBy:
+      this.createdBy && typeof this.createdBy === 'object' && this.createdBy._id
+        ? { id: this.createdBy._id, name: this.createdBy.name, email: this.createdBy.email }
+        : this.createdBy,
     createdAt: this.createdAt,
     updatedAt: this.updatedAt,
   };

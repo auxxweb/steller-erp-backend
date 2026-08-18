@@ -172,6 +172,64 @@ export const assignUnitsAtPickup = async ({
     assignmentMap.get(key).push(unitId);
   }
 
+  const bindUnitToItem = async (item, unit, busyIds, { replace = false } = {}) => {
+    if (busyIds.includes(unit._id.toString())) {
+      throw new AppError(`Unit ${unit.serialNumber} is not available`, 409);
+    }
+    if (
+      ![PRODUCT_UNIT_STATUS.AVAILABLE, PRODUCT_UNIT_STATUS.RESERVED].includes(unit.status)
+    ) {
+      throw new AppError(`Unit ${unit.serialNumber} is ${unit.status}`, 409);
+    }
+    if (resolveRefIdString(unit.product) !== resolveRefIdString(item.product)) {
+      throw new AppError(`Serial ${unit.serialNumber} does not match this product`, 400);
+    }
+
+    if (replace && item.productUnit) {
+      const previous = await ProductUnit.findById(item.productUnit).session(session || null);
+      if (previous && previous._id.toString() !== unit._id.toString()) {
+        const stillUsed = items.some(
+          (other) =>
+            other._id.toString() !== item._id.toString() &&
+            rentalItemHasUnit(other) &&
+            resolveRefIdString(other.productUnit) === previous._id.toString(),
+        );
+        if (!stillUsed) {
+          previous.status = PRODUCT_UNIT_STATUS.AVAILABLE;
+          previous.currentRental = null;
+          await previous.save(opts);
+        }
+      }
+    }
+
+    unit.status = PRODUCT_UNIT_STATUS.RESERVED;
+    unit.currentRental = rental._id;
+    await unit.save(opts);
+    busyIds.push(unit._id.toString());
+    item.productUnit = unit._id;
+    item.inventoryBranch = unit.branch;
+    item.status = RENTAL_ITEM_STATUS.RESERVED;
+    await item.save(opts);
+  };
+
+  for (const item of items) {
+    if (!rentalItemHasUnit(item)) continue;
+    const mapped = assignmentMap.get(item._id.toString()) || [];
+    if (!mapped.length) continue;
+    const newUnitId = mapped[0].toString();
+    const currentId = resolveRefIdString(item.productUnit);
+    if (newUnitId === currentId) continue;
+
+    const busyIds = await findBusyUnitIds({
+      startAt,
+      endAt,
+      excludeRentalId: rental._id,
+    });
+    const unit = await ProductUnit.findById(newUnitId).session(session || null);
+    if (!unit) throw new AppError('Serial unit not found', 404);
+    await bindUnitToItem(item, unit, busyIds, { replace: true });
+  }
+
   const unassigned = items.filter(
     (i) => !rentalItemHasUnit(i) && i.status === RENTAL_ITEM_STATUS.RESERVED,
   );

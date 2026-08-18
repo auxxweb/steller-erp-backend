@@ -13,7 +13,7 @@ const getScannedValue = (body) =>
   body.scannedValue?.trim() || body.qrPayload?.trim() || body.unitId;
 
 export const verify = asyncHandler(async (req, res) => {
-  const result = await qrScanService.verifyQrScan(getScannedValue(req.body), req.user);
+  const result = await qrScanService.verifyQrScan(getScannedValue(req.body), req.user, req.body);
 
   res.status(200).json({
     success: true,
@@ -52,6 +52,7 @@ export const lookup = asyncHandler(async (req, res) => {
   const result = await qrScanService.verifyQrScan(
     req.query.scannedValue || req.query.qrPayload || req.query.unitId,
     req.user,
+    req.query,
   );
 
   res.status(200).json({

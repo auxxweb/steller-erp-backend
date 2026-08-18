@@ -10,6 +10,7 @@ import { buildUnitQrPayload, generateUnitQr } from '../utils/qrcode.js';
 import { syncProductUnitCounts } from '../utils/productInventory.js';
 import { logProductHistory } from './productHistoryService.js';
 import { lookupUnit, getUnitById } from './productUnitService.js';
+import { annotateUnitJson, parseWindowQuery } from '../utils/unitAvailability.js';
 
 const UNIT_POPULATE = [
   { path: 'product', select: 'name sku specs status images' },
@@ -89,8 +90,10 @@ export const resolveUnitFromScan = async (scannedValue, actor) => {
 /**
  * Verify QR without mutating state.
  */
-export const verifyQrScan = async (scannedValue, actor) => {
+export const verifyQrScan = async (scannedValue, actor, windowQuery = {}) => {
   const unit = await resolveUnitFromScan(scannedValue, actor);
+  const window = parseWindowQuery(windowQuery);
+  const unitJson = await annotateUnitJson(unit, window);
   const allowedActions = getAllowedActions(unit);
 
   const expectedPayload = buildUnitQrPayload(unit);
@@ -100,6 +103,7 @@ export const verifyQrScan = async (scannedValue, actor) => {
     !trimmed ||
     trimmed === unit.qrPayload ||
     trimmed === unit.serialNumber ||
+    trimmed === unit.uniqueCode ||
     trimmed === unit.assetTag ||
     trimmed === expectedPayload ||
     parsed.unitId === unit._id.toString();
@@ -107,7 +111,7 @@ export const verifyQrScan = async (scannedValue, actor) => {
   return {
     valid: true,
     verified: payloadMatch,
-    unit: formatUnit(unit),
+    unit: unitJson,
     allowedActions,
     product: unit.product,
   };

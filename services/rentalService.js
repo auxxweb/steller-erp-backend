@@ -68,7 +68,15 @@ const RENTAL_POPULATE = [
   { path: 'combo', select: 'name code' },
   { path: 'guarantor', select: 'name phone' },
   { path: 'handledBy', select: 'name email' },
-  { path: 'invoice', select: 'amounts status' },
+  { path: 'createdBy', select: 'name email' },
+  { path: 'pickedUpBy', select: 'name email' },
+  { path: 'returnedBy', select: 'name email' },
+  { path: 'extendedBy', select: 'name email' },
+  {
+    path: 'invoice',
+    select: 'amounts status invoiceNumber createdBy',
+    populate: { path: 'createdBy', select: 'name email' },
+  },
 ];
 
 const ITEM_POPULATE = [
@@ -878,7 +886,10 @@ export const pickupRental = async (id, actor, payload = {}) => {
 
   const items = await loadRentalItems(rental._id);
   return runWithTransaction(async (session) => {
-    if (items.some((i) => !rentalItemHasUnit(i))) {
+    if (
+      items.some((i) => !rentalItemHasUnit(i)) ||
+      (payload.unitAssignments || []).length
+    ) {
       await assignUnitsAtPickup({
         rental,
         items,
@@ -892,6 +903,7 @@ export const pickupRental = async (id, actor, payload = {}) => {
 
     rental.status = RENTAL_STATUS.PICKED_UP;
     rental.pickedUpAt = new Date();
+    rental.pickedUpBy = actor._id;
     rental.actualStartAt = payload.actualStartAt
       ? new Date(payload.actualStartAt)
       : new Date();
@@ -936,6 +948,12 @@ export const activateRental = async (id, actor) => {
 
 export const returnRental = async (id, actor, payload = {}) => {
   const rental = await loadRentalForActor(id, actor);
+  const verifiedByScan = payload.verifiedByScan === true || payload.verifiedByScan === 'true';
+  const returnNotes = String(payload.notes || payload.returnNotes || '').trim()
+    || (verifiedByScan ? 'Verified by QR scan' : '');
+  if (!verifiedByScan && returnNotes.length < 3) {
+    throw new AppError('Return notes are required for manual verification', 400);
+  }
 
   const allowedFrom = [
     RENTAL_STATUS.PICKED_UP,
@@ -1002,6 +1020,8 @@ export const returnRental = async (id, actor, payload = {}) => {
     } else {
       rental.status = RENTAL_STATUS.RETURNED;
       rental.returnedAt = new Date();
+      rental.returnedBy = actor._id;
+      rental.returnNotes = returnNotes;
       rental.actualEndAt = payload.actualEndAt
         ? new Date(payload.actualEndAt)
         : new Date();
@@ -1021,6 +1041,8 @@ export const returnRental = async (id, actor, payload = {}) => {
       rental.amounts = { ...rental.amounts, damageFee: Number(payload.damageFee) };
     }
 
+    rental.returnNotes = returnNotes;
+    rental.returnedBy = actor._id;
     rental.updatedBy = actor._id;
     await rental.save({ session });
 
@@ -1123,6 +1145,207 @@ export const closeRental = async (id, actor) => {
     rental: rental.toPublicJSON(),
     items: items.map((i) => i.toPublicJSON()),
   };
+};
+
+export const extendRental = async (id, actor, payload = {}) => {
+  const rental = await loadRentalForActor(id, actor);
+  const allowed = [
+    RENTAL_STATUS.PICKED_UP,
+    RENTAL_STATUS.ACTIVE,
+    RENTAL_STATUS.OVERDUE,
+    RENTAL_STATUS.PARTIALLY_RETURNED,
+  ];
+  if (!allowed.includes(rental.status)) {
+    throw new AppError('Only out-on-rent jobs can be extended', 400);
+  }
+  if (!rental.pickedUpAt && !rental.actualStartAt) {
+    throw new AppError('Cannot extend a booking that has not been picked up', 400);
+  }
+
+  const newEnd = new Date(payload.scheduledEndAt);
+  if (Number.isNaN(newEnd.getTime())) {
+    throw new AppError('Invalid scheduledEndAt', 400);
+  }
+  if (newEnd <= new Date(rental.scheduledEndAt)) {
+    throw new AppError('New end date must be after the current end date', 400);
+  }
+
+  const items = await loadRentalItems(rental._id);
+  const openItems = items.filter(
+    (i) =>
+      ![RENTAL_ITEM_STATUS.RETURNED, RENTAL_ITEM_STATUS.CANCELLED].includes(i.status),
+  );
+
+  const availability = await checkBookingAvailability({
+    branchId: rental.branch,
+    startAt: rental.scheduledStartAt,
+    endAt: newEnd,
+    combo: null,
+    lines: openItems.map((i) => ({
+      product: i.product?._id || i.product,
+      productUnit: i.productUnit?._id || i.productUnit,
+      quantity: i.quantity,
+    })),
+    excludeRentalId: rental._id,
+  });
+
+  if (!availability.available) {
+    const blocked = (availability.products || []).filter((p) => !p.isAvailable);
+    throw new AppError(
+      blocked.map((p) => p.error).filter(Boolean).join('; ') ||
+        'Inventory is not available through the new end date',
+      409,
+    );
+  }
+
+  const durationDays = computeDurationDays(rental.scheduledStartAt, newEnd);
+  const taxRate = rentalLineTaxRate();
+  const prev = rental.amounts || {};
+
+  for (const item of openItems) {
+    const amounts = computeLineAmounts({
+      unitRate: item.unitRate,
+      quantity: item.quantity,
+      durationDays,
+      rateType: item.rateType,
+      lineDiscount: item.lineDiscount || 0,
+      taxRate,
+    });
+    item.durationDays = durationDays;
+    Object.assign(item, amounts);
+    await item.save();
+  }
+
+  const aggregated = aggregateRentalAmounts(items, {
+    taxRate,
+    deposit: prev.deposit || 0,
+  });
+  const lateFee = prev.lateFee || 0;
+  const damageFee = prev.damageFee || 0;
+  const amountPaid = prev.amountPaid || 0;
+  rental.amounts = {
+    ...aggregated,
+    lateFee,
+    damageFee,
+    amountPaid,
+    deposit: prev.deposit || 0,
+    balanceDue: Math.max(
+      0,
+      aggregated.total + lateFee + damageFee - (prev.deposit || 0) - amountPaid,
+    ),
+  };
+  rental.scheduledEndAt = newEnd;
+  rental.extendedAt = new Date();
+  rental.extendedBy = actor._id;
+  rental.updatedBy = actor._id;
+  if (rental.status === RENTAL_STATUS.OVERDUE && newEnd > new Date()) {
+    rental.status = RENTAL_STATUS.ACTIVE;
+  }
+  await rental.save();
+  await rental.populate(RENTAL_POPULATE);
+  const fresh = await loadRentalItems(rental._id);
+  return {
+    rental: rental.toPublicJSON(),
+    items: fresh.map((i) => i.toPublicJSON()),
+  };
+};
+
+export const replacePickupItems = async (id, actor, payload = {}) => {
+  const rental = await loadRentalForActor(id, actor);
+  if (rental.rentalType !== RENTAL_TYPE.PREBOOK) {
+    throw new AppError('Product changes at pickup are only for prebook jobs', 400);
+  }
+  if (rental.pickedUpAt || rental.actualStartAt) {
+    throw new AppError('Cannot change products after pickup', 400);
+  }
+  const allowed = [RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED, RENTAL_STATUS.OVERDUE];
+  if (!allowed.includes(rental.status)) {
+    throw new AppError(`Cannot change products in status ${rental.status}`, 400);
+  }
+
+  const incoming = Array.isArray(payload.items) ? payload.items : [];
+  if (!incoming.length) throw new AppError('At least one product is required', 400);
+
+  const lines = incoming.map((row) => ({
+    product: row.product,
+    productUnit: row.productUnit || null,
+    quantity: Math.max(1, Number(row.quantity) || 1),
+    rateType: row.rateType || 'daily',
+  }));
+
+  const availability = await checkAvailability(
+    {
+      branch: rental.branch,
+      rentalType: RENTAL_TYPE.PREBOOK,
+      scheduledStartAt: rental.scheduledStartAt,
+      scheduledEndAt: rental.scheduledEndAt,
+      items: lines,
+      excludeRentalId: rental._id.toString(),
+    },
+    actor,
+  );
+  if (!availability.available) {
+    const blocked = (availability.products || []).filter((p) => !p.isAvailable);
+    throw new AppError(
+      blocked.map((p) => p.error).filter(Boolean).join('; ') ||
+        'One or more products are not available',
+      409,
+    );
+  }
+
+  return runWithTransaction(async (session) => {
+    const existing = await RentalItem.find({ rental: rental._id }).session(session);
+    await releaseRentalUnits({ rental, items: existing, session });
+    await RentalItem.deleteMany({ rental: rental._id }).session(session);
+
+    const durationDays = computeDurationDays(rental.scheduledStartAt, rental.scheduledEndAt);
+    const taxRate = rentalLineTaxRate();
+    const created = await createLineItems({
+      rental,
+      lines,
+      durationDays,
+      taxRate,
+      session,
+    });
+
+    await allocateUnitsForRental({
+      rental,
+      items: created,
+      session,
+      deferUnitAssignment: true,
+    });
+
+    const prev = rental.amounts || {};
+    const aggregated = aggregateRentalAmounts(created, {
+      taxRate,
+      deposit: prev.deposit || 0,
+    });
+    rental.amounts = {
+      ...aggregated,
+      lateFee: prev.lateFee || 0,
+      damageFee: prev.damageFee || 0,
+      amountPaid: prev.amountPaid || 0,
+      deposit: prev.deposit || 0,
+      balanceDue: Math.max(
+        0,
+        aggregated.total +
+          (prev.lateFee || 0) +
+          (prev.damageFee || 0) -
+          (prev.deposit || 0) -
+          (prev.amountPaid || 0),
+      ),
+    };
+    rental.updatedBy = actor._id;
+    await rental.save({ session });
+    await rental.populate(RENTAL_POPULATE);
+    const fresh = await RentalItem.find({ rental: rental._id })
+      .session(session)
+      .populate(ITEM_POPULATE);
+    return {
+      rental: rental.toPublicJSON(),
+      items: fresh.map((i) => i.toPublicJSON()),
+    };
+  });
 };
 
 export const updateRental = async (id, payload, actor) => {

@@ -200,3 +200,39 @@ export const validateCancelRental = (body) => {
 };
 
 export const validatePickupRental = () => [];
+
+export const validateReturnRental = (body = {}) => {
+  const errors = [];
+  const scanned = body.verifiedByScan === true || body.verifiedByScan === 'true';
+  const notes = String(body.notes || body.returnNotes || '').trim();
+  if (!scanned && notes.length < 3) {
+    errors.push('Return notes are required for manual verification');
+  }
+  return errors;
+};
+
+export const validateExtendRental = (body = {}) => {
+  const errors = [];
+  if (!body.scheduledEndAt) errors.push('scheduledEndAt is required');
+  return errors;
+};
+
+export const validateReplacePickupItems = (body = {}) => {
+  const errors = [];
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    errors.push('At least one item is required');
+    return errors;
+  }
+  body.items.forEach((item, idx) => {
+    if (!isValidObjectId(item.product)) {
+      errors.push(`items[${idx}].product is invalid`);
+    }
+    if (item.quantity !== undefined && (Number.isNaN(Number(item.quantity)) || item.quantity < 1)) {
+      errors.push(`items[${idx}].quantity must be at least 1`);
+    }
+    if (item.productUnit && !isValidObjectId(item.productUnit)) {
+      errors.push(`items[${idx}].productUnit is invalid`);
+    }
+  });
+  return errors;
+};

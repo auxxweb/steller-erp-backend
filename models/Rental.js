@@ -35,6 +35,21 @@ const rentalSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    pickedUpBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    returnedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    extendedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
     combo: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Combo',
@@ -59,6 +74,8 @@ const rentalSchema = new mongoose.Schema(
     actualEndAt: { type: Date },
     pickedUpAt: { type: Date },
     returnedAt: { type: Date },
+    extendedAt: { type: Date },
+    returnNotes: { type: String, trim: true, maxlength: 3000 },
     reservationExpiresAt: { type: Date, index: true },
     maintenanceStartedAt: { type: Date },
     pickupAddress: { type: String, trim: true },
@@ -96,6 +113,14 @@ rentalSchema.index({ branch: 1, scheduledEndAt: 1, status: 1 });
 rentalSchema.index({ handledBy: 1, status: 1 });
 rentalSchema.index({ branch: 1, scheduledStartAt: 1, scheduledEndAt: 1, status: 1 });
 
+const staffRef = (user) => {
+  if (!user) return user ?? null;
+  if (typeof user === 'object' && user._id) {
+    return { id: user._id, name: user.name, email: user.email };
+  }
+  return user;
+};
+
 rentalSchema.methods.toPublicJSON = function toPublicJSON() {
   const branch = this.branch;
   const customer = this.customer;
@@ -117,7 +142,11 @@ rentalSchema.methods.toPublicJSON = function toPublicJSON() {
       combo && typeof combo === 'object' && combo._id
         ? { id: combo._id, name: combo.name, code: combo.code }
         : combo,
-    handledBy: this.handledBy,
+    handledBy: staffRef(this.handledBy),
+    createdBy: staffRef(this.createdBy),
+    pickedUpBy: staffRef(this.pickedUpBy),
+    returnedBy: staffRef(this.returnedBy),
+    extendedBy: staffRef(this.extendedBy),
     status: this.status,
     rentalType: this.rentalType,
     scheduledStartAt: this.scheduledStartAt,
@@ -126,6 +155,8 @@ rentalSchema.methods.toPublicJSON = function toPublicJSON() {
     actualEndAt: this.actualEndAt,
     pickedUpAt: this.pickedUpAt,
     returnedAt: this.returnedAt,
+    extendedAt: this.extendedAt,
+    returnNotes: this.returnNotes,
     reservationExpiresAt: this.reservationExpiresAt,
     maintenanceStartedAt: this.maintenanceStartedAt,
     pickupAddress: this.pickupAddress,

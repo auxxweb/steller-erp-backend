@@ -12,6 +12,12 @@ import { syncProductUnitCounts } from '../utils/productInventory.js';
 import { logProductHistory, listProductHistory } from './productHistoryService.js';
 import { getProductById } from './productService.js';
 import { canTransitionStatus } from '../validators/productUnitValidator.js';
+import {
+  annotateUnitJson,
+  parseWindowQuery,
+  rankUnitMatches,
+  repairStaleUnitStatus,
+} from '../utils/unitAvailability.js';
 
 const UNIT_POPULATE = [
   { path: 'product', select: 'name sku specs status' },
@@ -40,34 +46,62 @@ export const getUnitById = async (id, actor) => {
   return unit;
 };
 
-export const lookupUnit = async ({ serialNumber, qrPayload, unitId }, actor) => {
-  const findOne = (filter) => ProductUnit.findOne(filter).populate(UNIT_POPULATE);
+export const lookupUnit = async ({ serialNumber, qrPayload, unitId }, actor, window = {}) => {
+  let unit = null;
 
   if (unitId) {
-    const byId = await ProductUnit.findById(unitId).populate(UNIT_POPULATE);
-    if (byId) return byId;
+    unit = await ProductUnit.findById(unitId).populate(UNIT_POPULATE);
   }
 
   const candidates = new Set();
   if (qrPayload?.trim()) candidates.add(qrPayload.trim());
   if (serialNumber?.trim()) candidates.add(serialNumber.trim());
 
-  for (const value of candidates) {
-    const byQrPayload = await findOne({ qrPayload: value });
-    if (byQrPayload) return byQrPayload;
+  if (!unit) {
+    for (const value of candidates) {
+      const matches = await ProductUnit.find({
+        $or: [
+          { qrPayload: value },
+          { uniqueCode: value },
+          { serialNumber: value },
+          { barcode: value },
+          { assetTag: value.toUpperCase() },
+        ],
+      }).populate(UNIT_POPULATE);
 
-    const bySerial = await findOne({ serialNumber: value });
-    if (bySerial) return bySerial;
-
-    const byAssetTag = await findOne({ assetTag: value.toUpperCase() });
-    if (byAssetTag) return byAssetTag;
+      if (!matches.length) continue;
+      const ranked = rankUnitMatches(matches, {
+        value,
+        preferredBranchId: actor?.branch,
+      });
+      unit = ranked[0];
+      break;
+    }
   }
 
-  if (!unitId && candidates.size === 0) {
-    throw new AppError('Provide unitId, serialNumber, or qrPayload', 400);
+  if (!unit) {
+    if (!unitId && candidates.size === 0) {
+      throw new AppError('Provide unitId, serialNumber, or qrPayload', 400);
+    }
+    throw new AppError('Product unit not found', 404);
   }
 
-  throw new AppError('Product unit not found', 404);
+  await repairStaleUnitStatus(unit, { excludeRentalId: window.excludeRentalId });
+  return unit;
+};
+
+export const lookupUnitPublic = async (query, actor) => {
+  const window = parseWindowQuery(query);
+  const unit = await lookupUnit(
+    {
+      unitId: query.unitId,
+      serialNumber: query.serialNumber,
+      qrPayload: query.qrPayload,
+    },
+    actor,
+    window,
+  );
+  return annotateUnitJson(unit, window);
 };
 
 export const listUnitsForProduct = async (productId, actor, query = {}) => {
@@ -87,8 +121,14 @@ export const listUnitsForProduct = async (productId, actor, query = {}) => {
     ProductUnit.countDocuments(filter),
   ]);
 
+  const window = parseWindowQuery(query);
+  const annotated = [];
+  for (const unit of units) {
+    annotated.push(await annotateUnitJson(unit, window));
+  }
+
   return {
-    units: units.map(formatUnit),
+    units: annotated,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   };
 };

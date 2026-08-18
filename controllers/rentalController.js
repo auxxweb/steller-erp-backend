@@ -145,6 +145,34 @@ export const cancel = asyncHandler(async (req, res) => {
   });
 });
 
+export const extend = asyncHandler(async (req, res) => {
+  const data = await rentalWorkflow.workflowExtendRental(
+    req.params.id,
+    req.user,
+    req.body,
+    auditMeta(req),
+  );
+  res.status(200).json({
+    success: true,
+    message: 'Rental extended',
+    data,
+  });
+});
+
+export const replacePickupItems = asyncHandler(async (req, res) => {
+  const data = await rentalWorkflow.workflowReplacePickupItems(
+    req.params.id,
+    req.user,
+    req.body,
+    auditMeta(req),
+  );
+  res.status(200).json({
+    success: true,
+    message: 'Pickup items updated',
+    data,
+  });
+});
+
 export const close = asyncHandler(async (req, res) => {
   const data = await rentalWorkflow.workflowCloseRental(
     req.params.id,
