@@ -5,6 +5,7 @@ export const UPLOAD_RESOURCE = {
   MAINTENANCE: 'maintenance',
   CATEGORY: 'category',
   USER: 'user',
+  ATTENDANCE: 'attendance',
   GENERAL: 'general',
 };
 
@@ -16,6 +17,7 @@ export const UPLOAD_FOLDERS = {
   [UPLOAD_RESOURCE.MAINTENANCE]: `${UPLOAD_ROOT_FOLDER}/maintenance`,
   [UPLOAD_RESOURCE.CATEGORY]: `${UPLOAD_ROOT_FOLDER}/categories`,
   [UPLOAD_RESOURCE.USER]: `${UPLOAD_ROOT_FOLDER}/users`,
+  [UPLOAD_RESOURCE.ATTENDANCE]: `${UPLOAD_ROOT_FOLDER}/attendance`,
   [UPLOAD_RESOURCE.GENERAL]: `${UPLOAD_ROOT_FOLDER}/misc`,
 };
 

@@ -220,6 +220,9 @@ const rentalSummary = async (filter) => {
   };
 };
 
+/** Shared job-money totals (dashboard + reports). */
+export const summarizeRentalJobs = rentalSummary;
+
 const salesSummary = async (filter) => {
   const [totals, statusCounts, closedCount] = await Promise.all([
     Invoice.aggregate([

@@ -8,8 +8,10 @@ import User from '../models/User.js';
 import { RENTAL_STATUS, ROLES, USER_STATUS, COMMON_INVENTORY_BRANCH_CODE } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 import { OUT_ON_RENT_STATUSES } from '../utils/rentalConstants.js';
+import { resolveDatePeriodRange } from '../utils/datePeriodFilters.js';
 import { getMyBranch } from './branchService.js';
 import { applyEmployeeRentalScope, toBranchObjectId } from '../utils/employeeScope.js';
+import { summarizeRentalJobs } from './reportService.js';
 
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 
@@ -166,7 +168,77 @@ const invoiceStatusLabels = {
   cancelled: 'Cancelled',
 };
 
-const monthStart = startOfDay(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+const PERIOD_LABELS = {
+  today: 'today',
+  yesterday: 'yesterday',
+  this_week: 'this week',
+  this_month: 'this month',
+  this_year: 'this year',
+  custom: 'the selected dates',
+};
+
+const resolveDashboardPeriod = (query = {}) => {
+  const period = query.period || 'this_month';
+  const range = resolveDatePeriodRange({
+    period,
+    from: query.from,
+    to: query.to,
+  });
+  const fallback = resolveDatePeriodRange({ period: 'this_month' });
+  const applied = range || fallback;
+  const appliedPeriod = range ? period : 'this_month';
+  return {
+    period: appliedPeriod,
+    range: applied,
+    label: PERIOD_LABELS[appliedPeriod] || 'this month',
+    from: applied?.$gte || null,
+    to: applied?.$lt || null,
+  };
+};
+
+const withCreatedAt = (match, range) =>
+  range ? { ...match, createdAt: range } : { ...match };
+
+const withIssueDate = (match, range) =>
+  range ? { ...match, issueDate: range } : { ...match };
+
+const jobMoneyKpis = (summary, periodLabel) => [
+  {
+    id: 'bookingsPeriod',
+    label: 'Jobs created',
+    value: summary.totalJobs || 0,
+    format: 'number',
+    hint: `Rental bookings created ${periodLabel}.`,
+  },
+  {
+    id: 'jobValue',
+    label: 'Job value',
+    value: summary.totalAmount || 0,
+    format: 'currency',
+    hint: 'Quoted/billed total of those jobs (paid + still unpaid).',
+  },
+  {
+    id: 'collected',
+    label: 'Collected',
+    value: summary.totalPaid || 0,
+    format: 'currency',
+    hint: 'Cash actually received on those jobs (payments + advances).',
+  },
+  {
+    id: 'outstanding',
+    label: 'Outstanding',
+    value: summary.totalBalance || 0,
+    format: 'currency',
+    hint: 'Amount still due on those jobs.',
+  },
+  {
+    id: 'deposits',
+    label: 'Deposits',
+    value: summary.totalDeposit || 0,
+    format: 'currency',
+    hint: 'Advance/deposit collected. Already included in Collected.',
+  },
+];
 
 const buildRentalCharts = async (match) => {
   const byStatus = await groupByStatus(Rental, match);
@@ -186,31 +258,41 @@ const buildSalesCharts = async (match) => {
   };
 };
 
-export const getDashboard = async (actor) => {
+export const getDashboard = async (actor, query = {}) => {
+  const period = resolveDashboardPeriod(query);
   switch (actor.role) {
     case ROLES.SUPER_ADMIN:
-      return getSuperAdminDashboard(actor);
+      return getSuperAdminDashboard(actor, period);
     case ROLES.BRANCH_ADMIN:
-      return getBranchAdminDashboard(actor);
+      return getBranchAdminDashboard(actor, period);
     case ROLES.EMPLOYEE:
-      return getEmployeeDashboard(actor);
+      return getEmployeeDashboard(actor, period);
     default:
       throw new AppError('Dashboard not available for this role', 403);
   }
 };
 
-async function getSuperAdminDashboard(actor) {
+const snapshotKpi = (id, label, value, hint, format = 'number') => ({
+  id,
+  label,
+  value,
+  format,
+  hint,
+});
+
+async function getSuperAdminDashboard(actor, period) {
   const rentalMatch = {};
   const invoiceMatch = {};
+  const rentalPeriodMatch = withCreatedAt(rentalMatch, period.range);
+  const invoicePeriodMatch = withIssueDate(invoiceMatch, period.range);
 
   const [
     branchCount,
     userCount,
     customerCount,
     productCount,
-    rentalsTotal,
-    rentalsThisMonth,
-    salesThisMonth,
+    activeRentals,
+    jobSummary,
     chartsRental,
     chartsSales,
     activity,
@@ -222,46 +304,74 @@ async function getSuperAdminDashboard(actor) {
     User.countDocuments({ status: { $ne: USER_STATUS.INACTIVE } }),
     Customer.countDocuments(),
     Product.countDocuments(),
-    Rental.countDocuments(rentalMatch),
-    Rental.countDocuments({ ...rentalMatch, createdAt: { $gte: monthStart } }),
-    Invoice.aggregate([
-      { $match: { issueDate: { $gte: monthStart } } },
-      { $group: { _id: null, total: { $sum: { $ifNull: ['$amounts.total', 0] } } } },
-    ]),
-    buildRentalCharts(rentalMatch),
-    buildSalesCharts(invoiceMatch),
-    recentActivity({ rentalMatch, invoiceMatch, includeSales: true }),
+    Rental.countDocuments(outOnRentFilter(rentalMatch)),
+    summarizeRentalJobs(rentalPeriodMatch),
+    buildRentalCharts(rentalPeriodMatch),
+    buildSalesCharts(invoicePeriodMatch),
+    recentActivity({
+      rentalMatch: rentalPeriodMatch,
+      invoiceMatch: invoicePeriodMatch,
+      includeSales: true,
+    }),
   ]);
-
-  const activeRentals = await Rental.countDocuments(outOnRentFilter(rentalMatch));
 
   return {
     role: actor.role,
     features: { sales: true, reports: true, branches: true },
+    period: {
+      value: period.period,
+      label: period.label,
+    },
     kpis: [
-      { id: 'branches', label: 'Active branches', value: branchCount, format: 'number' },
-      { id: 'users', label: 'Users', value: userCount, format: 'number' },
-      { id: 'activeRentals', label: 'Active rentals', value: activeRentals, format: 'number' },
-      { id: 'rentalsMonth', label: 'Bookings this month', value: rentalsThisMonth, format: 'number' },
-      { id: 'salesMonth', label: 'Sales this month', value: salesThisMonth[0]?.total || 0, format: 'currency' },
-      { id: 'customers', label: 'Customers', value: customerCount, format: 'number' },
+      snapshotKpi(
+        'activeRentals',
+        'Out on rent now',
+        activeRentals,
+        'Gear currently with customers. This is live, not limited by the date filter.',
+      ),
+      ...jobMoneyKpis(jobSummary, period.label),
+      snapshotKpi(
+        'customers',
+        'Customers',
+        customerCount,
+        'All customer records in the system.',
+      ),
+      snapshotKpi(
+        'branches',
+        'Active branches',
+        branchCount,
+        'Operating branches (excludes the shared inventory pool).',
+      ),
+      snapshotKpi(
+        'users',
+        'Users',
+        userCount,
+        'Staff accounts that are not inactive.',
+      ),
+      snapshotKpi(
+        'products',
+        'Products',
+        productCount,
+        'Products in the catalog.',
+      ),
     ],
     charts: { ...chartsRental, ...chartsSales },
     activity,
   };
 }
 
-async function getBranchAdminDashboard(actor) {
+async function getBranchAdminDashboard(actor, period) {
   const match = assertBranch(actor);
   const branch = await getMyBranch(actor);
+  const rentalPeriodMatch = withCreatedAt(match, period.range);
+  const invoicePeriodMatch = withIssueDate(match, period.range);
 
   const [
     staffCount,
     productCount,
     customerCount,
     activeRentals,
-    rentalsThisMonth,
-    salesThisMonth,
+    jobSummary,
     chartsRental,
     chartsSales,
     activity,
@@ -270,60 +380,83 @@ async function getBranchAdminDashboard(actor) {
     Product.countDocuments({ branch: match.branch }),
     Customer.countDocuments({ branch: match.branch }),
     Rental.countDocuments(outOnRentFilter(match)),
-    Rental.countDocuments({ ...match, createdAt: { $gte: monthStart } }),
-    Invoice.aggregate([
-      { $match: { ...match, issueDate: { $gte: monthStart } } },
-      { $group: { _id: null, total: { $sum: { $ifNull: ['$amounts.total', 0] } } } },
-    ]),
-    buildRentalCharts(match),
-    buildSalesCharts(match),
-    recentActivity({ rentalMatch: match, invoiceMatch: match, includeSales: true }),
+    summarizeRentalJobs(rentalPeriodMatch),
+    buildRentalCharts(rentalPeriodMatch),
+    buildSalesCharts(invoicePeriodMatch),
+    recentActivity({
+      rentalMatch: rentalPeriodMatch,
+      invoiceMatch: invoicePeriodMatch,
+      includeSales: true,
+    }),
   ]);
 
   return {
     role: actor.role,
     features: { sales: true, reports: true, branches: false },
     branch: { id: branch._id.toString(), name: branch.name, code: branch.code },
+    period: {
+      value: period.period,
+      label: period.label,
+    },
     kpis: [
-      { id: 'activeRentals', label: 'Active rentals', value: activeRentals, format: 'number' },
-      { id: 'rentalsMonth', label: 'Bookings this month', value: rentalsThisMonth, format: 'number' },
-      { id: 'salesMonth', label: 'Sales this month', value: salesThisMonth[0]?.total || 0, format: 'currency' },
-      { id: 'customers', label: 'Customers', value: customerCount, format: 'number' },
-      { id: 'products', label: 'Products', value: productCount, format: 'number' },
-      { id: 'staff', label: 'Team members', value: staffCount, format: 'number' },
+      snapshotKpi(
+        'activeRentals',
+        'Out on rent now',
+        activeRentals,
+        'Gear currently with customers. This is live, not limited by the date filter.',
+      ),
+      ...jobMoneyKpis(jobSummary, period.label),
+      snapshotKpi(
+        'customers',
+        'Customers',
+        customerCount,
+        'Customers linked to this branch.',
+      ),
+      snapshotKpi(
+        'products',
+        'Products',
+        productCount,
+        'Products stored or owned at this branch.',
+      ),
+      snapshotKpi(
+        'staff',
+        'Team members',
+        staffCount,
+        'Active staff assigned to this branch.',
+      ),
     ],
     charts: { ...chartsRental, ...chartsSales },
     activity,
   };
 }
 
-async function getEmployeeDashboard(actor) {
+async function getEmployeeDashboard(actor, period) {
   const match = assertBranch(actor);
   const rentalMatch = await applyEmployeeRentalScope({ ...match }, actor);
-  const invoiceMatch = { ...match };
-
-  const activeStatuses = outOnRentFilter();
+  const rentalPeriodMatch = withCreatedAt(rentalMatch, period.range);
+  const invoicePeriodMatch = withIssueDate(match, period.range);
 
   const [
     activeRentals,
-    jobsThisMonth,
+    jobSummary,
     invoicesGenerated,
     returnsMarked,
     chartsRental,
     activity,
   ] = await Promise.all([
-    Rental.countDocuments({ ...rentalMatch, ...activeStatuses }),
-    Rental.countDocuments({ ...rentalMatch, createdAt: { $gte: monthStart } }),
-    Invoice.countDocuments({ ...invoiceMatch }),
+    Rental.countDocuments(outOnRentFilter(rentalMatch)),
+    summarizeRentalJobs(rentalPeriodMatch),
+    Invoice.countDocuments(invoicePeriodMatch),
     RentalTimeline.countDocuments({
       branch: match.branch,
       performedBy: actor._id,
       event: { $in: ['pickup_completed', 'return_processed'] },
+      ...(period.range ? { createdAt: period.range } : {}),
     }),
-    buildRentalCharts(rentalMatch),
+    buildRentalCharts(rentalPeriodMatch),
     recentActivity({
-      rentalMatch,
-      invoiceMatch,
+      rentalMatch: rentalPeriodMatch,
+      invoiceMatch: invoicePeriodMatch,
       includeSales: true,
       limit: 12,
     }),
@@ -332,11 +465,30 @@ async function getEmployeeDashboard(actor) {
   return {
     role: actor.role,
     features: { sales: false, invoices: true, reports: false, branches: false },
+    period: {
+      value: period.period,
+      label: period.label,
+    },
     kpis: [
-      { id: 'activeRentals', label: 'Active rentals', value: activeRentals, format: 'number' },
-      { id: 'jobsMonth', label: 'Bookings this month', value: jobsThisMonth, format: 'number' },
-      { id: 'invoices', label: 'Branch bills', value: invoicesGenerated, format: 'number' },
-      { id: 'returns', label: 'Returns / pickups handled', value: returnsMarked, format: 'number' },
+      snapshotKpi(
+        'activeRentals',
+        'Out on rent now',
+        activeRentals,
+        'Gear currently with customers. This is live, not limited by the date filter.',
+      ),
+      ...jobMoneyKpis(jobSummary, period.label),
+      snapshotKpi(
+        'invoices',
+        'Bills in period',
+        invoicesGenerated,
+        `Invoices issued ${period.label} at your branch.`,
+      ),
+      snapshotKpi(
+        'returns',
+        'Pickups / returns you handled',
+        returnsMarked,
+        `Pickup and return actions you recorded ${period.label}.`,
+      ),
     ],
     charts: chartsRental,
     activity,

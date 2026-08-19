@@ -48,7 +48,28 @@ const attendanceSchema = new mongoose.Schema(
     checkInLocation: {
       lat: { type: Number },
       lng: { type: Number },
+      accuracy: { type: Number },
+      distanceMeters: { type: Number },
       label: { type: String, trim: true },
+    },
+    checkOutLocation: {
+      lat: { type: Number },
+      lng: { type: Number },
+      accuracy: { type: Number },
+      distanceMeters: { type: Number },
+      label: { type: String, trim: true },
+    },
+    punchInPhoto: {
+      url: { type: String, trim: true },
+      publicId: { type: String, trim: true },
+      thumbnailUrl: { type: String, trim: true },
+      capturedAt: { type: Date },
+    },
+    punchOutPhoto: {
+      url: { type: String, trim: true },
+      publicId: { type: String, trim: true },
+      thumbnailUrl: { type: String, trim: true },
+      capturedAt: { type: Date },
     },
     notes: { type: String, trim: true, maxlength: 500 },
     markedBy: {

@@ -29,6 +29,53 @@ const DEFAULT_ORGANIZATION_SETTINGS = {
     gstPercentage: 18,
     pricesIncludeGst: false,
   },
+  attendance: {
+    geoFenceEnabled: false,
+    latitude: null,
+    longitude: null,
+    radiusMeters: 100,
+    locationLabel: '',
+  },
+};
+
+const toNullableNumber = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+
+const normalizeAttendanceSettings = (settings) => {
+  const radius = Number(
+    settings?.attendance?.radiusMeters ?? DEFAULT_ORGANIZATION_SETTINGS.attendance.radiusMeters,
+  );
+  return {
+    geoFenceEnabled: Boolean(
+      settings?.attendance?.geoFenceEnabled ??
+        DEFAULT_ORGANIZATION_SETTINGS.attendance.geoFenceEnabled,
+    ),
+    latitude: toNullableNumber(settings?.attendance?.latitude),
+    longitude: toNullableNumber(settings?.attendance?.longitude),
+    radiusMeters: Number.isFinite(radius)
+      ? Math.min(50000, Math.max(10, Math.round(radius)))
+      : DEFAULT_ORGANIZATION_SETTINGS.attendance.radiusMeters,
+    locationLabel: String(
+      settings?.attendance?.locationLabel ?? DEFAULT_ORGANIZATION_SETTINGS.attendance.locationLabel,
+    ).trim(),
+  };
+};
+
+const publicAttendanceSettings = (attendance) => {
+  const enabled = Boolean(attendance?.geoFenceEnabled);
+  if (!enabled) {
+    return { geoFenceEnabled: false };
+  }
+  return {
+    geoFenceEnabled: true,
+    latitude: attendance.latitude,
+    longitude: attendance.longitude,
+    radiusMeters: attendance.radiusMeters,
+    locationLabel: attendance.locationLabel || '',
+  };
 };
 
 const normalizeOrganizationSettings = (settings) => ({
@@ -50,7 +97,18 @@ const normalizeOrganizationSettings = (settings) => ({
       settings?.gst?.pricesIncludeGst ?? DEFAULT_ORGANIZATION_SETTINGS.gst.pricesIncludeGst,
     ),
   },
+  attendance: normalizeAttendanceSettings(settings),
 });
+
+export const getAttendanceGeoFenceConfig = async () => {
+  const organization = await getOrganizationSettings();
+  return organization.attendance;
+};
+
+export const getPublicAttendanceGeoFence = async () => {
+  const organization = await getOrganizationSettings();
+  return publicAttendanceSettings(organization.attendance);
+};
 
 export const getOrganizationSettings = async () => {
   const now = Date.now();
@@ -115,6 +173,7 @@ export const getWorkspaceSettings = async (actor) => {
     branch: null,
     organization: null,
     gstPolicy: organization.gst,
+    attendance: publicAttendanceSettings(organization.attendance),
   };
 
   if (actor.role === ROLES.SUPER_ADMIN) {
@@ -151,6 +210,10 @@ export const updateOrganizationSettings = async (actor, payload) => {
       ...current.gst,
       ...(payload.gst || {}),
     },
+    attendance: {
+      ...current.attendance,
+      ...(payload.attendance || {}),
+    },
   };
 
   const normalized = normalizeOrganizationSettings(next);
@@ -161,14 +224,20 @@ export const updateOrganizationSettings = async (actor, payload) => {
       key: ORGANIZATION_SETTINGS_KEY,
       risk: normalized.risk,
       gst: normalized.gst,
+      attendance: normalized.attendance,
       updatedBy: actor._id,
     },
     { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
   );
 
-  const organization = settings.toPublicJSON();
+  const organization = settings.toPublicJSON
+    ? settings.toPublicJSON()
+    : normalizeOrganizationSettings(settings);
   invalidateOrganizationSettingsCache();
-  await recalculateCustomerRisksForSettings(organization);
+  const attendanceOnly = Boolean(payload.attendance) && !payload.risk && !payload.gst;
+  if (!attendanceOnly) {
+    await recalculateCustomerRisksForSettings(organization);
+  }
 
   return organization;
 };

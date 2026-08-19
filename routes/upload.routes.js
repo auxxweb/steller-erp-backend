@@ -6,6 +6,7 @@ import {
   uploadUserDocs,
   uploadMaintenance,
   uploadCategory,
+  uploadAttendance,
   removeAssets,
   getSignedParams,
 } from '../controllers/uploadController.js';
@@ -66,6 +67,12 @@ router.post(
   '/categories',
   ...uploadImageSingle('image'),
   uploadCategory,
+);
+
+router.post(
+  '/attendance',
+  ...uploadImageSingle('image'),
+  uploadAttendance,
 );
 
 router.delete('/', removeAssets);

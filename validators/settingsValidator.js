@@ -52,5 +52,45 @@ export const validateOrganizationSettings = (body) => {
     errors.push('Product price GST mode must be true or false');
   }
 
+  if (body.attendance) {
+    const attendance = body.attendance;
+    if (attendance.geoFenceEnabled != null && typeof attendance.geoFenceEnabled !== 'boolean') {
+      errors.push('Location-based attendance must be true or false');
+    }
+
+    const lat =
+      attendance.latitude === '' || attendance.latitude == null
+        ? null
+        : Number(attendance.latitude);
+    const lng =
+      attendance.longitude === '' || attendance.longitude == null
+        ? null
+        : Number(attendance.longitude);
+    const radius =
+      attendance.radiusMeters == null ? null : Number(attendance.radiusMeters);
+
+    if (lat != null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) {
+      errors.push('Punch location latitude must be between -90 and 90');
+    }
+    if (lng != null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) {
+      errors.push('Punch location longitude must be between -180 and 180');
+    }
+    if (radius != null && (!Number.isFinite(radius) || radius < 10 || radius > 50000)) {
+      errors.push('Perimeter radius must be between 10 metres and 50 km');
+    }
+    if (attendance.locationLabel != null && String(attendance.locationLabel).length > 200) {
+      errors.push('Location label cannot exceed 200 characters');
+    }
+
+    if (attendance.geoFenceEnabled === true) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        errors.push('Set a punch location (latitude and longitude) before enabling the perimeter');
+      }
+      if (!Number.isFinite(radius)) {
+        errors.push('Set a perimeter radius before enabling location-based punch');
+      }
+    }
+  }
+
   return errors;
 };

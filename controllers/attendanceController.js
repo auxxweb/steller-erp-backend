@@ -31,6 +31,6 @@ export const getTodayStatus = asyncHandler(async (req, res) => {
 });
 
 export const punch = asyncHandler(async (req, res) => {
-  const data = await attendanceService.punch(req.user, req.body.action);
+  const data = await attendanceService.punch(req.user, req.body.action, req.body);
   res.status(200).json({ success: true, data });
 });

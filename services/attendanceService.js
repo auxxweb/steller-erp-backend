@@ -7,6 +7,8 @@ import {
   PUNCH_ACTION,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
+import { isWithinRadius } from '../utils/geo.js';
+import { getAttendanceGeoFenceConfig, getPublicAttendanceGeoFence } from './settingsService.js';
 
 const startOfDay = (d = new Date()) => {
   const x = new Date(d);
@@ -71,6 +73,21 @@ const toPublicRecord = (doc, { live = false } = {}) => {
     endedAt: b.endedAt || null,
   }));
 
+  const punchInPhoto = calculated.punchInPhoto?.url
+    ? {
+        url: calculated.punchInPhoto.url,
+        thumbnailUrl: calculated.punchInPhoto.thumbnailUrl || calculated.punchInPhoto.url,
+        capturedAt: calculated.punchInPhoto.capturedAt || null,
+      }
+    : null;
+  const punchOutPhoto = calculated.punchOutPhoto?.url
+    ? {
+        url: calculated.punchOutPhoto.url,
+        thumbnailUrl: calculated.punchOutPhoto.thumbnailUrl || calculated.punchOutPhoto.url,
+        capturedAt: calculated.punchOutPhoto.capturedAt || null,
+      }
+    : null;
+
   return {
     id: calculated._id?.toString(),
     date: toDateKey(calculated.date || new Date()),
@@ -81,6 +98,10 @@ const toPublicRecord = (doc, { live = false } = {}) => {
     status: calculated.status,
     punchState: calculated.punchState || PUNCH_STATE.OUT,
     breaks,
+    checkInLocation: calculated.checkInLocation || null,
+    checkOutLocation: calculated.checkOutLocation || null,
+    punchInPhoto,
+    punchOutPhoto,
   };
 };
 
@@ -138,21 +159,105 @@ const assertCanViewUser = async (targetUserId, actor) => {
   return user;
 };
 
+const GEO_PUNCH_ACTIONS = new Set([PUNCH_ACTION.PUNCH_IN, PUNCH_ACTION.PUNCH_OUT]);
+
+const parsePunchPhoto = (photo) => {
+  const url = String(photo?.url || '').trim();
+  if (!url) return null;
+  return {
+    url,
+    publicId: String(photo?.publicId || '').trim(),
+    thumbnailUrl: String(photo?.thumbnailUrl || url).trim(),
+    capturedAt: new Date(),
+  };
+};
+
+const parsePunchCoords = (extras) => {
+  const lat = Number(extras?.latitude);
+  const lng = Number(extras?.longitude);
+  const accuracy = extras?.accuracy != null ? Number(extras.accuracy) : null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return {
+    lat,
+    lng,
+    accuracy: Number.isFinite(accuracy) ? accuracy : null,
+  };
+};
+
+const assertGeoPunchRequirements = (geo, extras, action) => {
+  if (!geo?.geoFenceEnabled || !GEO_PUNCH_ACTIONS.has(action)) {
+    return { location: null, photo: null };
+  }
+
+  const coords = parsePunchCoords(extras);
+  if (!coords) {
+    throw new AppError('Location is required to punch in or out', 400);
+  }
+  if (coords.lat < -90 || coords.lat > 90 || coords.lng < -180 || coords.lng > 180) {
+    throw new AppError('Invalid GPS coordinates', 400);
+  }
+
+  if (!Number.isFinite(Number(geo.latitude)) || !Number.isFinite(Number(geo.longitude))) {
+    throw new AppError('Punch location is not configured. Contact your administrator.', 503);
+  }
+
+  const { inside, distance } = isWithinRadius({
+    lat: coords.lat,
+    lng: coords.lng,
+    centerLat: geo.latitude,
+    centerLng: geo.longitude,
+    radiusMeters: geo.radiusMeters,
+  });
+
+  if (!inside) {
+    throw new AppError(
+      `You are outside the allowed punch area (${Math.round(distance)} m away; limit is ${geo.radiusMeters} m)`,
+      403,
+    );
+  }
+
+  const photo = parsePunchPhoto(extras?.photo);
+  if (!photo) {
+    throw new AppError('A shop-background photo is required to punch in or out', 400);
+  }
+
+  return {
+    location: {
+      lat: coords.lat,
+      lng: coords.lng,
+      accuracy: coords.accuracy,
+      distanceMeters: Math.round(distance),
+      label: geo.locationLabel || '',
+    },
+    photo,
+  };
+};
+
 export const getTodayPunchStatus = async (actor) => {
   assertPunchEligible(actor);
 
+  const geoFence = await getPublicAttendanceGeoFence();
   const record = await Attendance.findOne({ user: actor._id, date: startOfDay() });
-  if (!record) return emptyTodayStatus();
+  if (!record) {
+    return {
+      ...emptyTodayStatus(),
+      geoFence,
+    };
+  }
 
   const publicRecord = toPublicRecord(record, { live: true });
   return {
     ...publicRecord,
     record: publicRecord,
+    geoFence,
   };
 };
 
-export const punch = async (actor, action) => {
+export const punch = async (actor, action, extras = {}) => {
   assertPunchEligible(actor);
+
+  const geo = await getAttendanceGeoFenceConfig();
+  const geoPayload = assertGeoPunchRequirements(geo, extras, action);
 
   const now = new Date();
   const record = await getOrCreateTodayRecord(actor);
@@ -171,6 +276,8 @@ export const punch = async (actor, action) => {
       record.punchState = PUNCH_STATE.WORKING;
       record.status = ATTENDANCE_STATUS.PRESENT;
       record.branch = actor.branch;
+      if (geoPayload.location) record.checkInLocation = geoPayload.location;
+      if (geoPayload.photo) record.punchInPhoto = geoPayload.photo;
       break;
     }
     case PUNCH_ACTION.START_BREAK: {
@@ -199,6 +306,8 @@ export const punch = async (actor, action) => {
       record.checkOutAt = now;
       record.punchState = PUNCH_STATE.DONE;
       record.status = ATTENDANCE_STATUS.PRESENT;
+      if (geoPayload.location) record.checkOutLocation = geoPayload.location;
+      if (geoPayload.photo) record.punchOutPhoto = geoPayload.photo;
       break;
     }
     default:
@@ -213,6 +322,7 @@ export const punch = async (actor, action) => {
     action,
     ...publicRecord,
     record: publicRecord,
+    geoFence: await getPublicAttendanceGeoFence(),
   };
 };
 

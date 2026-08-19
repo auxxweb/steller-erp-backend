@@ -175,6 +175,17 @@ export const uploadCategoryImage = (files, actor, { branchId, categoryId } = {})
     tags: categoryId ? [`category:${categoryId}`] : [],
   });
 
+export const uploadAttendancePhotos = (files, actor, { branchId } = {}) =>
+  uploadForResource({
+    files,
+    resource: UPLOAD_RESOURCE.ATTENDANCE,
+    actor,
+    branchId,
+    subfolder: actor?._id ? String(actor._id) : undefined,
+    resourceType: 'image',
+    tags: ['attendance', `user:${actor?._id}`],
+  });
+
 export const removeUploadedAssets = async (items = []) => {
   assertReady();
 

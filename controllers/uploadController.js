@@ -164,6 +164,35 @@ export const uploadMaintenance = asyncHandler(async (req, res) => {
   });
 });
 
+export const uploadAttendance = asyncHandler(async (req, res) => {
+  const files = req.file ? [req.file] : req.files;
+  const result = await uploadService.uploadAttendancePhotos(files, req.user, {
+    branchId: req.body.branchId || req.query.branchId,
+  });
+
+  await logAudit({
+    ...auditMeta(req),
+    action: AUDIT_ACTION.UPLOAD,
+    entity: 'AttendancePhoto',
+    entityId: resolveAuditEntityId(req),
+    summary: 'Uploaded attendance punch photo',
+    metadata: { folder: result.folder, publicIds: result.uploaded.map((u) => u.publicId) },
+  });
+
+  res.status(201).json({
+    success: true,
+    message: 'Attendance photo uploaded',
+    data: {
+      image: {
+        ...result.uploaded[0],
+        originalName: req.file?.originalname || req.files?.[0]?.originalname,
+      },
+      images: mapFilesWithMeta(result.uploaded, files),
+      failed: result.failed,
+    },
+  });
+});
+
 export const uploadCategory = asyncHandler(async (req, res) => {
   const files = req.file ? [req.file] : req.files;
   const result = await uploadService.uploadCategoryImage(files, req.user, {
