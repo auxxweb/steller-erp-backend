@@ -36,7 +36,21 @@ const DEFAULT_ORGANIZATION_SETTINGS = {
     radiusMeters: 100,
     locationLabel: '',
   },
+  invoiceShare: {
+    whatsappMessage: '',
+  },
 };
+
+/** Used when the super admin has not set a custom WhatsApp invoice message. */
+export const DEFAULT_WHATSAPP_INVOICE_MESSAGE = [
+  'Hello {customerName},',
+  '',
+  'Thank you for choosing {businessName}. Your invoice {invoiceNumber} dated {invoiceDate} is ready.',
+  'Total: {total}',
+  'Balance due: {balanceDue}',
+  '',
+  'View your invoice: {invoiceLink}',
+].join('\n');
 
 const toNullableNumber = (value) => {
   if (value === null || value === undefined || value === '') return null;
@@ -98,6 +112,9 @@ const normalizeOrganizationSettings = (settings) => ({
     ),
   },
   attendance: normalizeAttendanceSettings(settings),
+  invoiceShare: {
+    whatsappMessage: String(settings?.invoiceShare?.whatsappMessage ?? '').trim().slice(0, 1000),
+  },
 });
 
 /**
@@ -230,6 +247,10 @@ export const updateOrganizationSettings = async (actor, payload) => {
       ...current.attendance,
       ...(payload.attendance || {}),
     },
+    invoiceShare: {
+      ...current.invoiceShare,
+      ...(payload.invoiceShare || {}),
+    },
   };
 
   const normalized = normalizeOrganizationSettings(next);
@@ -241,6 +262,7 @@ export const updateOrganizationSettings = async (actor, payload) => {
       risk: normalized.risk,
       gst: normalized.gst,
       attendance: normalized.attendance,
+      invoiceShare: normalized.invoiceShare,
       updatedBy: actor._id,
     },
     { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
@@ -250,8 +272,8 @@ export const updateOrganizationSettings = async (actor, payload) => {
     ? settings.toPublicJSON()
     : normalizeOrganizationSettings(settings);
   invalidateOrganizationSettingsCache();
-  const attendanceOnly = Boolean(payload.attendance) && !payload.risk && !payload.gst;
-  if (!attendanceOnly) {
+  // Risk scores depend only on risk settings — skip the (slow) recalculation otherwise.
+  if (payload.risk) {
     await recalculateCustomerRisksForSettings(organization);
   }
 

@@ -1,16 +1,10 @@
 import { resolveInvoiceLogoSrc } from '../utils/defaultInvoiceLogo.js';
+import { formatDisplayDate } from '../utils/dateFormat.js';
 
 const formatMoney = (n) =>
   `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 
-const formatDate = (d) => {
-  if (!d) return '—';
-  return new Date(d).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-};
+const formatDate = (d) => formatDisplayDate(d);
 
 const escapeHtml = (str) =>
   String(str ?? '')
@@ -23,7 +17,7 @@ const escapeHtml = (str) =>
  * Printable HTML invoice (browser print → PDF).
  * Styled to match the Stellar ERP UI — neutral surfaces, indigo accent, rounded cards.
  */
-export const renderInvoiceHtml = (invoice) => {
+export const renderInvoiceHtml = (invoice, { autoPrint = true } = {}) => {
   const biz = invoice.businessSnapshot || {};
   const cust = invoice.customerSnapshot || {};
   const amounts = invoice.amounts || {};
@@ -260,7 +254,7 @@ export const renderInvoiceHtml = (invoice) => {
       Print / Save as PDF
     </button>
   </div>
-  <script>
+  ${autoPrint ? `<script>
     (function () {
       function triggerPrint() {
         setTimeout(function () { window.print(); }, 250);
@@ -275,7 +269,7 @@ export const renderInvoiceHtml = (invoice) => {
         window.addEventListener('load', triggerPrint);
       }
     })();
-  </script>
+  </script>` : ''}
 </body>
 </html>`;
 };

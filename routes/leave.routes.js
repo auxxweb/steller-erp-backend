@@ -17,6 +17,12 @@ router.get(
 );
 
 router.patch(
+  '/:leaveId',
+  authorize(ROLES.EMPLOYEE, ROLES.BRANCH_ADMIN),
+  leaveController.updateMine,
+);
+
+router.patch(
   '/:leaveId/approve',
   authorize(ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN),
   leaveController.approve,

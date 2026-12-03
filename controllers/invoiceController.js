@@ -66,8 +66,10 @@ export const getHtml = asyncHandler(async (req, res) => {
 });
 
 export const getWhatsAppUrl = asyncHandler(async (req, res) => {
-  const url = await invoiceService.getWhatsAppShareUrl(req.params.id, req.user);
-  res.status(200).json({ success: true, data: { url } });
+  const data = await invoiceService.getWhatsAppShareUrl(req.params.id, req.user, {
+    baseUrl: req.query.baseUrl,
+  });
+  res.status(200).json({ success: true, data });
 });
 
 export const voidInvoice = asyncHandler(async (req, res) => {

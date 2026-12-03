@@ -4,6 +4,15 @@ import Customer from '../models/Customer.js';
 import { ROLES, RENTAL_TYPE, INVOICE_STATUS } from '../models/constants/enums.js';
 import { applyDatePeriodFilter, resolveDatePeriodRange } from '../utils/datePeriodFilters.js';
 import { toBranchObjectId } from '../utils/employeeScope.js';
+import { buildRentalReportCharts, buildSalesReportCharts } from './reportCharts.js';
+
+const INVOICE_STATUS_CHART_LABELS = {
+  draft: 'Draft',
+  issued: 'Issued',
+  partially_paid: 'Partially paid',
+  paid: 'Paid',
+  overdue: 'Overdue',
+};
 
 const RENTAL_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -285,9 +294,11 @@ export const getRentalJobReport = async (actor, query = {}) => {
     Rental.countDocuments(filter),
     rentalSummary(filter),
   ]);
+  const charts = await buildRentalReportCharts(filter, summary);
 
   return {
     summary,
+    charts,
     rentals: rentals.map((r) => {
       const json = r.toPublicJSON();
       const resolved = resolveRentalRowAmounts(r);
@@ -314,9 +325,11 @@ export const getSalesReport = async (actor, query = {}) => {
     Invoice.countDocuments(filter),
     salesSummary(filter),
   ]);
+  const charts = await buildSalesReportCharts(filter, summary, INVOICE_STATUS_CHART_LABELS);
 
   return {
     summary,
+    charts,
     invoices: invoices.map((i) => i.toPublicJSON()),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   };

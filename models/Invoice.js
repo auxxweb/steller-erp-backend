@@ -124,6 +124,8 @@ const invoiceSchema = new mongoose.Schema(
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     voidedAt: { type: Date },
     voidReason: { type: String, trim: true },
+    /** Unguessable token for the customer-facing public invoice link (WhatsApp share). */
+    shareToken: { type: String, trim: true },
   },
   defaultSchemaOptions,
 );
@@ -132,6 +134,7 @@ invoiceSchema.index({ branch: 1, status: 1, issueDate: -1 });
 invoiceSchema.index({ customer: 1, status: 1 });
 invoiceSchema.index({ rental: 1, status: 1 });
 invoiceSchema.index({ dueDate: 1, status: 1 });
+invoiceSchema.index({ shareToken: 1 }, { unique: true, sparse: true });
 invoiceSchema.index({ 'customerSnapshot.name': 'text', invoiceNumber: 'text' });
 
 invoiceSchema.methods.toPublicJSON = function toPublicJSON() {

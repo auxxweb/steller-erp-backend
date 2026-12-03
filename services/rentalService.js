@@ -702,7 +702,11 @@ export const createRental = async (payload, actor) => {
   const orgGst = (await getOrganizationSettings()).gst;
   const lineTaxRate = rentalLineTaxRate();
   const invoiceGstRate = payload.taxRate ?? defaultInvoiceGstRate(orgGst);
-  const reserveNow = payload.reserve !== false && payload.status !== RENTAL_STATUS.DRAFT;
+  // Direct rentals always lock + activate inventory (there is no "unlocked" direct rental —
+  // skipping it would leave the job stuck in draft). Only prebooks may defer reservation.
+  const reserveNow =
+    payload.status !== RENTAL_STATUS.DRAFT &&
+    (rentalType === RENTAL_TYPE.DIRECT || payload.reserve !== false);
 
   return runWithTransaction(async (session) => {
     const rentalNumber = await generateRentalNumber(branch.code);

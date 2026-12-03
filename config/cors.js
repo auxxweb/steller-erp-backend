@@ -8,7 +8,7 @@ const allowedOrigins = env.corsOrigin
 /** GitHub Pages project sites send Origin: https://<user>.github.io (no repo path). */
 const GITHUB_PAGES_ORIGIN_RE = /^https:\/\/[a-zA-Z0-9-]+\.github\.io$/;
 
-function isOriginAllowed(origin) {
+export function isOriginAllowed(origin) {
   if (!origin) return true;
   if (allowedOrigins.includes('*')) return true;
   if (allowedOrigins.includes(origin)) return true;

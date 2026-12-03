@@ -52,6 +52,14 @@ export const validateOrganizationSettings = (body) => {
     errors.push('Product price GST mode must be true or false');
   }
 
+  if (body.invoiceShare?.whatsappMessage != null) {
+    if (typeof body.invoiceShare.whatsappMessage !== 'string') {
+      errors.push('WhatsApp message must be text');
+    } else if (body.invoiceShare.whatsappMessage.length > 1000) {
+      errors.push('WhatsApp message cannot exceed 1000 characters');
+    }
+  }
+
   if (body.attendance) {
     const attendance = body.attendance;
     if (attendance.geoFenceEnabled != null && typeof attendance.geoFenceEnabled !== 'boolean') {

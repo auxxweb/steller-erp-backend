@@ -23,6 +23,7 @@ import settingsRoutes from './settings.routes.js';
 import teamRoutes from './team.routes.js';
 import leaveRoutes from './leave.routes.js';
 import attendanceSelfRoutes from './attendance.routes.js';
+import publicRoutes from './public.routes.js';
 
 const router = Router();
 
@@ -50,5 +51,6 @@ router.use('/settings', settingsRoutes);
 router.use('/team', teamRoutes);
 router.use('/leaves', leaveRoutes);
 router.use('/attendance', attendanceSelfRoutes);
+router.use('/public', publicRoutes);
 
 export default router;

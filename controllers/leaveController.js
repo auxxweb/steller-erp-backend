@@ -6,6 +6,11 @@ export const apply = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, message: 'Leave request submitted', data: { leave } });
 });
 
+export const updateMine = asyncHandler(async (req, res) => {
+  const leave = await leaveService.updateMyLeave(req.user, req.params.leaveId, req.body);
+  res.status(200).json({ success: true, message: 'Leave request updated', data: { leave } });
+});
+
 export const listMine = asyncHandler(async (req, res) => {
   const leaves = await leaveService.listMyLeaves(req.user, req.query);
   res.status(200).json({ success: true, count: leaves.length, data: { leaves } });

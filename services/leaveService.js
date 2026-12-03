@@ -127,30 +127,40 @@ const notifyLeaveRequest = async (leave, applicant) => {
   });
 };
 
-export const applyLeave = async (actor, payload) => {
-  assertApplicantWithBranch(actor);
-
+/** Validate and normalise the editable leave fields (shared by apply + edit). */
+const parseLeaveFields = (payload = {}) => {
   const { type, startDate, endDate, reason } = payload;
   if (!type || !Object.values(LEAVE_TYPE).includes(type)) {
     throw new AppError('Valid leave type is required', 400);
   }
   if (!reason?.trim()) throw new AppError('Reason is required', 400);
+  if (reason.trim().length > 1000) throw new AppError('Reason must be 1000 characters or less', 400);
 
   const start = startOfDay(new Date(startDate));
   const end = startOfDay(new Date(endDate));
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+  if (!startDate || !endDate || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
     throw new AppError('Valid start and end dates are required', 400);
   }
   if (end < start) throw new AppError('End date must be on or after start date', 400);
 
-  const leave = await Leave.create({
-    user: actor._id,
-    branch: actor.branch,
+  return {
     type,
     startDate: start,
     endDate: end,
     totalDays: diffDaysInclusive(start, end),
     reason: reason.trim(),
+  };
+};
+
+export const applyLeave = async (actor, payload) => {
+  assertApplicantWithBranch(actor);
+
+  const fields = parseLeaveFields(payload);
+
+  const leave = await Leave.create({
+    user: actor._id,
+    branch: actor.branch,
+    ...fields,
     status: LEAVE_STATUS.PENDING,
   });
 
@@ -158,6 +168,37 @@ export const applyLeave = async (actor, payload) => {
 
   const populated = await Leave.findById(leave._id).populate('user', 'name email role');
   return formatLeave(populated);
+};
+
+/**
+ * Applicant edits their own request — allowed only while it is still pending
+ * (before a manager or super admin approves or rejects it).
+ */
+export const updateMyLeave = async (actor, leaveId, payload) => {
+  assertApplicantWithBranch(actor);
+
+  const leave = await Leave.findById(leaveId);
+  if (!leave) throw new AppError('Leave request not found', 404);
+  if (leave.user.toString() !== actor._id.toString()) {
+    throw new AppError('You can only edit your own leave requests', 403);
+  }
+  if (leave.status !== LEAVE_STATUS.PENDING) {
+    throw new AppError(`This leave request is already ${leave.status} and can no longer be edited`, 400);
+  }
+
+  const fields = parseLeaveFields(payload);
+
+  // Atomic guard: fails if an approver acted between the read above and this write.
+  const updated = await Leave.findOneAndUpdate(
+    { _id: leave._id, status: LEAVE_STATUS.PENDING },
+    { $set: fields },
+    { new: true, runValidators: true },
+  ).populate('user', 'name email role');
+  if (!updated) {
+    throw new AppError('This leave request was just reviewed and can no longer be edited', 409);
+  }
+
+  return formatLeave(updated);
 };
 
 export const listMyLeaves = async (actor, query = {}) => {

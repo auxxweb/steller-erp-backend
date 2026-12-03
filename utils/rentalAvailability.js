@@ -1,4 +1,5 @@
 import Rental from '../models/Rental.js';
+import { formatDisplayDateTime } from './dateFormat.js';
 import RentalItem from '../models/RentalItem.js';
 import ProductUnit from '../models/ProductUnit.js';
 import mongoose from 'mongoose';
@@ -154,18 +155,7 @@ export const findAvailableUnits = async ({
   return units;
 };
 
-const formatConflictDate = (value) => {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
+const formatConflictDate = (value) => formatDisplayDateTime(value, null);
 
 /**
  * Overlapping bookings for a product in a window — used for pickup-after-return messages.

@@ -5,7 +5,14 @@ import Customer from '../models/Customer.js';
 import Product from '../models/Product.js';
 import Branch from '../models/Branch.js';
 import User from '../models/User.js';
-import { RENTAL_STATUS, ROLES, USER_STATUS, COMMON_INVENTORY_BRANCH_CODE } from '../models/constants/enums.js';
+import {
+  RENTAL_STATUS,
+  ROLES,
+  USER_STATUS,
+  COMMON_INVENTORY_BRANCH_CODE,
+  CUSTOMER_STATUS,
+  INVOICE_STATUS,
+} from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 import { OUT_ON_RENT_STATUSES } from '../utils/rentalConstants.js';
 import { resolveDatePeriodRange } from '../utils/datePeriodFilters.js';
@@ -282,6 +289,21 @@ export const getDashboard = async (actor, query = {}) => {
   }
 };
 
+/** Outstanding credit: balance still due on credit invoices (live, not date-filtered). */
+export const OUTSTANDING_CREDIT_MATCH = {
+  isCredit: true,
+  status: { $nin: [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED] },
+  'amounts.balanceDue': { $gt: 0 },
+};
+
+const sumOutstandingCredit = async (match = {}) => {
+  const [row] = await Invoice.aggregate([
+    { $match: { ...match, ...OUTSTANDING_CREDIT_MATCH } },
+    { $group: { _id: null, total: { $sum: '$amounts.balanceDue' }, count: { $sum: 1 } } },
+  ]);
+  return { total: row?.total || 0, count: row?.count || 0 };
+};
+
 const snapshotKpi = (id, label, value, hint, format = 'number') => ({
   id,
   label,
@@ -306,6 +328,8 @@ async function getSuperAdminDashboard(actor, period) {
     chartsRental,
     chartsSales,
     activity,
+    creditOutstanding,
+    blacklistedCustomers,
   ] = await Promise.all([
     Branch.countDocuments({
       status: 'active',
@@ -323,6 +347,8 @@ async function getSuperAdminDashboard(actor, period) {
       invoiceMatch: invoicePeriodMatch,
       includeSales: true,
     }),
+    sumOutstandingCredit(invoiceMatch),
+    Customer.countDocuments({ status: CUSTOMER_STATUS.BLOCKED }),
   ]);
 
   return {
@@ -340,6 +366,19 @@ async function getSuperAdminDashboard(actor, period) {
         'Gear currently with customers. This is live, not limited by the date filter.',
       ),
       ...jobMoneyKpis(jobSummary, period.label),
+      snapshotKpi(
+        'creditOutstanding',
+        'Credit amount',
+        creditOutstanding.total,
+        `Balance still due on ${creditOutstanding.count} credit invoice(s). Live, not limited by the date filter.`,
+        'currency',
+      ),
+      snapshotKpi(
+        'blacklistedCustomers',
+        'Blacklisted customers',
+        blacklistedCustomers,
+        'Customers currently blocked from renting.',
+      ),
       snapshotKpi(
         'customers',
         'Customers',
@@ -486,7 +525,8 @@ async function getEmployeeDashboard(actor, period) {
         activeRentals,
         'Gear currently with customers. This is live, not limited by the date filter.',
       ),
-      ...jobMoneyKpis(jobSummary, period.label),
+      // Employees see job counts only — money cards are for admins.
+      jobMoneyKpis(jobSummary, period.label)[0],
       snapshotKpi(
         'invoices',
         'Bills in period',
@@ -500,7 +540,8 @@ async function getEmployeeDashboard(actor, period) {
         `Pickup and return actions you recorded ${period.label}.`,
       ),
     ],
-    charts: chartsRental,
+    // Employees get the job-status pie only (no bookings trend chart).
+    charts: { rentalStatus: chartsRental.rentalStatus },
     activity,
   };
 }

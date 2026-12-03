@@ -32,11 +32,15 @@ import { resolveInvoiceDateRange } from '../utils/invoiceDateFilters.js';
 import { notifyPaymentEvent } from './workflow/workflowNotificationService.js';
 import { runWorkflowTransaction } from './workflow/runTransaction.js';
 import { getRentalById } from './rentalService.js';
+import crypto from 'node:crypto';
+import { renderInvoiceHtml } from './invoiceTemplateService.js';
 import {
-  buildWhatsAppShareText,
-  renderInvoiceHtml,
-} from './invoiceTemplateService.js';
-import { getOrganizationSettings } from './settingsService.js';
+  getOrganizationSettings,
+  DEFAULT_WHATSAPP_INVOICE_MESSAGE,
+} from './settingsService.js';
+import env from '../config/env.js';
+import { isOriginAllowed } from '../config/cors.js';
+import { formatDisplayDate } from '../utils/dateFormat.js';
 import {
   invoiceGstOverrides,
   normalizeGstPolicy,
@@ -208,6 +212,14 @@ export const listInvoices = async (actor, query = {}) => {
   if (query.rental) filter.rental = query.rental;
   if (query.isLocked === 'true') filter.isLocked = true;
   if (query.isLocked === 'false') filter.isLocked = false;
+  if (query.credit === 'outstanding') {
+    // Credit invoices with a balance still due (matches the dashboard "Credit amount").
+    filter.isCredit = true;
+    filter['amounts.balanceDue'] = { $gt: 0 };
+    if (!query.status) filter.status = { $nin: [INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED] };
+  } else if (query.credit === 'true') {
+    filter.isCredit = true;
+  }
 
   const dateRange = resolveInvoiceDateRange(query);
   if (dateRange) filter.issueDate = dateRange;
@@ -612,10 +624,106 @@ export const getInvoiceHtml = async (id, actor) => {
   return renderInvoiceHtml(json);
 };
 
-export const getWhatsAppShareUrl = async (id, actor) => {
+const SHARE_TOKEN_RE = /^[a-f0-9]{48}$/;
+
+/**
+ * Public base URL of the web app (where /invoice/view/:token lives). Prefers the
+ * caller's app URL when its origin is an allowed CORS origin, else APP_URL.
+ */
+const resolveAppBaseUrl = (requested) => {
+  if (requested) {
+    try {
+      const url = new URL(String(requested));
+      if (['http:', 'https:'].includes(url.protocol) && isOriginAllowed(url.origin)) {
+        return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
+      }
+    } catch {
+      // fall through to APP_URL
+    }
+  }
+  return String(env.appUrl || '').replace(/\/+$/, '');
+};
+
+/** wa.me needs the number in international format, digits only. Indian 10-digit → 91. */
+const toWhatsAppNumber = (phone) => {
+  let digits = String(phone || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  if (digits.length === 10) digits = `91${digits}`;
+  return digits.length >= 11 && digits.length <= 15 ? digits : '';
+};
+
+const formatShareMoney = (n) =>
+  `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+
+/** Fill {placeholders}; the invoice link is always included even if the template omits it. */
+export const buildWhatsAppInvoiceMessage = (template, invoice, link) => {
+  const amounts = invoice.amounts || {};
+  const values = {
+    customerName: invoice.customerSnapshot?.name || 'Customer',
+    businessName: invoice.businessSnapshot?.name || 'us',
+    invoiceNumber: invoice.invoiceNumber || '',
+    invoiceDate: formatDisplayDate(invoice.issueDate),
+    total: formatShareMoney(amounts.total),
+    balanceDue: formatShareMoney(amounts.balanceDue),
+    invoiceLink: link,
+  };
+  const source = String(template || '').trim() || DEFAULT_WHATSAPP_INVOICE_MESSAGE;
+  let text = source.replace(/\{(\w+)\}/g, (match, key) =>
+    Object.prototype.hasOwnProperty.call(values, key) ? values[key] : match,
+  );
+  if (!text.includes(link)) text = `${text}\n\n${link}`;
+  return text;
+};
+
+export const getWhatsAppShareUrl = async (id, actor, { baseUrl } = {}) => {
   const invoice = await getInvoiceById(id, actor);
-  const text = buildWhatsAppShareText(invoice.toPublicJSON());
-  return `https://wa.me/?text=${encodeURIComponent(text)}`;
+
+  if (!invoice.shareToken) {
+    // Atomic so two simultaneous shares can't mint different tokens.
+    const token = crypto.randomBytes(24).toString('hex');
+    const updated = await Invoice.findOneAndUpdate(
+      { _id: invoice._id, $or: [{ shareToken: null }, { shareToken: { $exists: false } }] },
+      { $set: { shareToken: token } },
+      { new: true },
+    );
+    invoice.shareToken = updated?.shareToken || (await Invoice.findById(invoice._id).select('shareToken').lean())?.shareToken;
+  }
+
+  const link = `${resolveAppBaseUrl(baseUrl)}/invoice/view/${invoice.shareToken}`;
+  const organization = await getOrganizationSettings();
+  const message = buildWhatsAppInvoiceMessage(
+    organization.invoiceShare?.whatsappMessage,
+    invoice.toPublicJSON(),
+    link,
+  );
+  const phone = toWhatsAppNumber(invoice.customerSnapshot?.phone);
+  return {
+    url: `https://wa.me/${phone}?text=${encodeURIComponent(message)}`,
+    link,
+    message,
+  };
+};
+
+/** Customer-facing invoice (no login) via the unguessable share token. */
+export const getPublicInvoiceByToken = async (token) => {
+  if (!SHARE_TOKEN_RE.test(String(token || ''))) {
+    throw new AppError('Invoice link is invalid', 404);
+  }
+  const invoice = await Invoice.findOne({ shareToken: token }).populate(POPULATE);
+  if (!invoice) throw new AppError('Invoice link is invalid or has expired', 404);
+  // Same amount reconciliation as the staff view, so both always match.
+  if (invoice.rental) {
+    const rental = await Rental.findById(invoice.rental._id || invoice.rental);
+    if (rental) await maybePersistInvoiceRepair(invoice, rental);
+  } else {
+    await persistReconciledInvoice(invoice);
+  }
+  const json = invoice.toPublicJSON();
+  return {
+    invoiceNumber: json.invoiceNumber,
+    html: renderInvoiceHtml(json, { autoPrint: false }),
+  };
 };
 
 export const voidInvoice = async (id, actor, reason) => {

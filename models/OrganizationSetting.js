@@ -30,6 +30,10 @@ const organizationSettingSchema = new mongoose.Schema(
       radiusMeters: { type: Number, min: 10, max: 50000, default: 100 },
       locationLabel: { type: String, trim: true, maxlength: 200, default: '' },
     },
+    invoiceShare: {
+      /** WhatsApp message template; placeholders like {customerName}, {invoiceLink}. */
+      whatsappMessage: { type: String, trim: true, maxlength: 1000, default: '' },
+    },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
   defaultSchemaOptions,
@@ -53,6 +57,9 @@ organizationSettingSchema.methods.toPublicJSON = function toPublicJSON() {
       longitude: this.attendance?.longitude ?? null,
       radiusMeters: this.attendance?.radiusMeters ?? 100,
       locationLabel: this.attendance?.locationLabel ?? '',
+    },
+    invoiceShare: {
+      whatsappMessage: this.invoiceShare?.whatsappMessage ?? '',
     },
     createdAt: this.createdAt,
     updatedAt: this.updatedAt,
