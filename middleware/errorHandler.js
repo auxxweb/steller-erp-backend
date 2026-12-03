@@ -19,6 +19,7 @@ const sendErrorDev = (err, res) => {
     status: err.status,
     message: err.message,
     errors: err.errors,
+    ...(err.details ? { details: err.details } : {}),
     stack: err.stack,
   });
 };
@@ -30,6 +31,7 @@ const sendErrorProd = (err, res) => {
       status: err.status,
       message: err.message,
       errors: err.errors,
+      ...(err.details ? { details: err.details } : {}),
     });
   }
 

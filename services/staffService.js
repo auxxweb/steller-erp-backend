@@ -10,6 +10,7 @@ import AppError from '../utils/AppError.js';
 import { validatePasswordStrength } from '../utils/password.js';
 import { recordAudit } from './auditService.js';
 import { decryptPasswordVault } from '../utils/passwordVault.js';
+import { assertBranchAdminCanManage } from '../utils/staffAccess.js';
 
 const generateStrongPassword = (length = 12) => {
   const lower = 'abcdefghijklmnopqrstuvwxyz';
@@ -125,12 +126,7 @@ export const regeneratePassword = async ({ userId, actor, password }) => {
   const user = await User.findById(userId);
   if (!user) throw new AppError('User not found', 404);
 
-  if (actor.role === ROLES.BRANCH_ADMIN) {
-    if (!actor.branch) throw new AppError('No branch assigned', 403);
-    if (user.branch?.toString() !== actor.branch.toString()) {
-      throw new AppError('You do not have access to this user', 403);
-    }
-  }
+  assertBranchAdminCanManage(actor, user);
 
   const nextPassword = password || generateStrongPassword();
   const passwordErrors = validatePasswordStrength(nextPassword);
@@ -157,12 +153,7 @@ export const updateStaffProfile = async ({ userId, payload, actor }) => {
   const user = await User.findById(userId);
   if (!user) throw new AppError('User not found', 404);
 
-  if (actor.role === ROLES.BRANCH_ADMIN) {
-    if (!actor.branch) throw new AppError('No branch assigned', 403);
-    if (user.branch?.toString() !== actor.branch.toString()) {
-      throw new AppError('You do not have access to this user', 403);
-    }
-  }
+  assertBranchAdminCanManage(actor, user, { allowSelf: true });
 
   if (user.role === ROLES.SUPER_ADMIN && actor._id.toString() !== user._id.toString()) {
     throw new AppError('Cannot modify another super admin account', 403);
@@ -255,12 +246,7 @@ export const viewPassword = async ({ userId, actor }) => {
 
   if (!user) throw new AppError('User not found', 404);
 
-  if (actor.role === ROLES.BRANCH_ADMIN) {
-    if (!actor.branch) throw new AppError('No branch assigned', 403);
-    if (user.branch?.toString() !== actor.branch.toString()) {
-      throw new AppError('You do not have access to this user', 403);
-    }
-  }
+  assertBranchAdminCanManage(actor, user);
 
   if (!user.passwordVault?.encryptedPassword) {
     throw new AppError('Password vault not available for this user', 400);

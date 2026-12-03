@@ -123,8 +123,9 @@ export const listUnitsForProduct = async (productId, actor, query = {}) => {
 
   const window = parseWindowQuery(query);
   const annotated = [];
+  const availabilityCache = new Map();
   for (const unit of units) {
-    annotated.push(await annotateUnitJson(unit, window));
+    annotated.push(await annotateUnitJson(unit, window, availabilityCache));
   }
 
   return {

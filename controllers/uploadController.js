@@ -213,7 +213,7 @@ export const uploadCategory = asyncHandler(async (req, res) => {
 export const removeAssets = asyncHandler(async (req, res) => {
   const items = req.body.items || req.body.publicIds?.map((publicId) => ({ publicId })) || [];
 
-  const result = await uploadService.removeUploadedAssets(items);
+  const result = await uploadService.removeUploadedAssets(items, req.user);
 
   await logAudit({
     ...auditMeta(req),

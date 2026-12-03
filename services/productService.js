@@ -81,6 +81,12 @@ const normalizeProductPayload = (payload) => {
     };
   }
 
+  if (payload.advancePayment !== undefined && payload.advancePayment !== null) {
+    const required = Boolean(payload.advancePayment.required);
+    const pct = Math.max(0, Math.min(100, Number(payload.advancePayment.percentage) || 0));
+    data.advancePayment = { required, percentage: required ? pct : 0 };
+  }
+
   return data;
 };
 
@@ -255,6 +261,7 @@ export const createProduct = async (payload, actor) => {
     status: normalized.status || PRODUCT_STATUS.ACTIVE,
     trackUnits: normalized.trackUnits !== false && normalized.type !== PRODUCT_TYPE.SALE,
     pricing: normalized.pricing || {},
+    ...(normalized.advancePayment ? { advancePayment: normalized.advancePayment } : {}),
     specs: {
       brand: normalized.brand?.trim() || normalized.specs?.brand,
       model: normalized.model?.trim() || normalized.specs?.model,
@@ -341,6 +348,7 @@ export const updateProduct = async (id, payload, actor) => {
   }
   if (normalized.type !== undefined) product.type = normalized.type;
   if (normalized.pricing !== undefined) product.pricing = normalized.pricing;
+  if (normalized.advancePayment !== undefined) product.advancePayment = normalized.advancePayment;
   if (normalized.images !== undefined) product.images = normalized.images;
   if (normalized.tags !== undefined) product.tags = normalized.tags;
   if (normalized.trackUnits !== undefined) product.trackUnits = normalized.trackUnits;

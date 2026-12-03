@@ -314,7 +314,8 @@ export const createOrGetDraftInvoiceFromRental = async (rentalId, actor) => {
 
   if (rental.invoice) {
     const existing = await Invoice.findById(rental.invoice).populate(POPULATE);
-    if (existing) {
+    // A void/cancelled invoice is kept for the record, but the rental gets a new draft.
+    if (existing && ![INVOICE_STATUS.VOID, INVOICE_STATUS.CANCELLED].includes(existing.status)) {
       await maybePersistInvoiceRepair(existing, rental);
       return existing;
     }
@@ -553,7 +554,8 @@ export const finalizeInvoice = async (id, actor) => {
   await reconcileInvoiceWithOrgPolicy(invoice);
 
   const balance = invoice.amounts?.balanceDue ?? 0;
-  if (balance > 0) {
+  // Credit invoices may be closed with a balance outstanding (collected later).
+  if (balance > 0 && !invoice.isCredit) {
     throw new AppError(
       `Cannot close job while balance is due (₹${balance}). Record payment first.`,
       400,

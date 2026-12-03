@@ -123,7 +123,7 @@ export const allocateUnitsForRental = async ({
     busyIds.push(unit._id.toString());
   }
 
-  await Promise.all(productIds.map((id) => syncProductUnitCounts(id)));
+  for (const id of productIds) await syncProductUnitCounts(id, session);
 
   return allocated;
 };
@@ -149,7 +149,7 @@ export const releaseRentalUnits = async ({
     productIds.add(resolveRefIdString(item.product));
   }
 
-  await Promise.all([...productIds].map((id) => syncProductUnitCounts(id)));
+  for (const id of productIds) await syncProductUnitCounts(id, session);
 };
 
 export const assignUnitsAtPickup = async ({
@@ -327,7 +327,7 @@ export const assignUnitsAtPickup = async ({
   }
 
   const productIds = [...new Set(items.map((i) => resolveRefIdString(i.product)))];
-  await Promise.all(productIds.map((id) => syncProductUnitCounts(id)));
+  for (const id of productIds) await syncProductUnitCounts(id, session);
 };
 
 export const pickupRentalUnits = async ({ rental, items, session = null }) => {
@@ -348,7 +348,7 @@ export const pickupRentalUnits = async ({ rental, items, session = null }) => {
   }
 
   const productIds = [...new Set(items.map((i) => resolveRefIdString(i.product)))];
-  await Promise.all(productIds.map((id) => syncProductUnitCounts(id)));
+  for (const id of productIds) await syncProductUnitCounts(id, session);
 };
 
 export const returnRentalUnits = async ({

@@ -15,6 +15,12 @@ import { summarizeRentalJobs } from './reportService.js';
 
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 
+/** YYYY-MM-DD in local (business) time — must match $dateToString's timezone below. */
+const localDateKey = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const trendTimezone = () => process.env.TZ || 'Asia/Kolkata';
+
 const addDays = (d, n) => {
   const x = new Date(d);
   x.setDate(x.getDate() + n);
@@ -65,7 +71,7 @@ const fillTrend = (aggRows, days = 7) => {
   const today = startOfDay(new Date());
   for (let i = days - 1; i >= 0; i -= 1) {
     const d = addDays(today, -i);
-    const key = d.toISOString().slice(0, 10);
+    const key = localDateKey(d);
     const label = d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric' });
     result.push({ date: key, label, value: map.get(key) || 0 });
   }
@@ -78,7 +84,9 @@ const countTrend = async (Model, match, dateField, days = 7) => {
     { $match: { ...match, [dateField]: { $gte: start } } },
     {
       $group: {
-        _id: { $dateToString: { format: '%Y-%m-%d', date: `$${dateField}` } },
+        _id: {
+          $dateToString: { format: '%Y-%m-%d', date: `$${dateField}`, timezone: trendTimezone() },
+        },
         count: { $sum: 1 },
       },
     },
@@ -92,7 +100,9 @@ const sumTrend = async (Model, match, dateField, sumField, days = 7) => {
     { $match: { ...match, [dateField]: { $gte: start } } },
     {
       $group: {
-        _id: { $dateToString: { format: '%Y-%m-%d', date: `$${dateField}` } },
+        _id: {
+          $dateToString: { format: '%Y-%m-%d', date: `$${dateField}`, timezone: trendTimezone() },
+        },
         count: { $sum: { $ifNull: [`$${sumField}`, 0] } },
       },
     },

@@ -24,7 +24,8 @@ export const computeRiskScore = ({
   prebookCancellationLimit = 2,
 }) => {
   const factors = [];
-  let score = 50;
+  // Neutral baseline: missing ID / guarantor alone yields "medium" (verify), not "high".
+  let score = 40;
 
   if (customer.status === CUSTOMER_STATUS.BLOCKED) {
     return {

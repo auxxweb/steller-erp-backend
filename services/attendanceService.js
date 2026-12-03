@@ -236,7 +236,7 @@ const assertGeoPunchRequirements = (geo, extras, action) => {
 export const getTodayPunchStatus = async (actor) => {
   assertPunchEligible(actor);
 
-  const geoFence = await getPublicAttendanceGeoFence();
+  const geoFence = await getPublicAttendanceGeoFence(actor.branch);
   const record = await Attendance.findOne({ user: actor._id, date: startOfDay() });
   if (!record) {
     return {
@@ -256,7 +256,7 @@ export const getTodayPunchStatus = async (actor) => {
 export const punch = async (actor, action, extras = {}) => {
   assertPunchEligible(actor);
 
-  const geo = await getAttendanceGeoFenceConfig();
+  const geo = await getAttendanceGeoFenceConfig(actor.branch);
   const geoPayload = assertGeoPunchRequirements(geo, extras, action);
 
   const now = new Date();
@@ -322,7 +322,7 @@ export const punch = async (actor, action, extras = {}) => {
     action,
     ...publicRecord,
     record: publicRecord,
-    geoFence: await getPublicAttendanceGeoFence(),
+    geoFence: await getPublicAttendanceGeoFence(actor.branch),
   };
 };
 

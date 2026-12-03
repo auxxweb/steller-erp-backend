@@ -2,7 +2,7 @@ import * as rentalService from '../rentalService.js';
 import { logRentalTimeline, listRentalTimeline } from './rentalTimelineService.js';
 import { recordAudit } from '../auditService.js';
 import { notifyRentalEvent } from './workflowNotificationService.js';
-import { assertCustomerCanBook } from '../riskEngineService.js';
+import { assertCustomerCanBook, canOverrideCustomerBlock } from '../riskEngineService.js';
 import { validateBookingPayment } from '../paymentService.js';
 import * as invoiceService from '../invoiceService.js';
 import { checkBookingAvailability } from '../inventoryAvailabilityService.js';
@@ -70,7 +70,7 @@ export const workflowCheckAvailability = async (payload, actor) => {
 
 export const workflowCreateRental = async (payload, actor, auditMeta = {}) => {
   await assertCustomerCanBook(payload.customer, {
-    allowOverride: Boolean(payload.riskOverride),
+    allowOverride: canOverrideCustomerBlock(actor, payload.riskOverride),
   });
 
   const branchId = rentalService.resolveBranchId(actor, payload.branch);
@@ -153,6 +153,8 @@ export const workflowReserveRental = async (id, actor, opts = {}, auditMeta = {}
 };
 
 export const workflowConfirmRental = async (id, actor) => {
+  // Branch/role access check before any state change.
+  await rentalService.getRentalById(id, actor, { includeItems: false });
   const rental = await Rental.findById(id);
   if (!rental) throw new AppError('Rental not found', 404);
 
@@ -328,7 +330,10 @@ export const workflowReplacePickupItems = async (id, actor, payload, auditMeta =
   return data;
 };
 
-export const getRentalWorkflowTimeline = listRentalTimeline;
+export const getRentalWorkflowTimeline = async (id, actor) => {
+  await rentalService.getRentalById(id, actor, { includeItems: false });
+  return listRentalTimeline(id);
+};
 
 // Re-export core rental operations for controllers
 export {

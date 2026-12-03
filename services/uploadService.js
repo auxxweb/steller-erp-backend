@@ -4,7 +4,9 @@ import { ROLES } from '../models/constants/enums.js';
 import {
   UPLOAD_FOLDERS,
   UPLOAD_RESOURCE,
+  UPLOAD_ROOT_FOLDER,
 } from '../utils/cloudinary/constants.js';
+import { normalizePublicId } from '../utils/cloudinary/parsePublicId.js';
 import { uploadBuffers } from '../utils/cloudinary/upload.js';
 import { deleteAssets } from '../utils/cloudinary/delete.js';
 
@@ -186,12 +188,55 @@ export const uploadAttendancePhotos = (files, actor, { branchId } = {}) =>
     tags: ['attendance', `user:${actor?._id}`],
   });
 
-export const removeUploadedAssets = async (items = []) => {
+/**
+ * Whether the actor may delete this Cloudinary asset. Folder layout is
+ * stellar-erp/<resource>/<branchScope>/..., so branch staff are limited to their
+ * branch folders (branch admins may also manage shared catalog images).
+ */
+const SHARED_CATALOG_FOLDERS = [
+  UPLOAD_FOLDERS[UPLOAD_RESOURCE.PRODUCT],
+  UPLOAD_FOLDERS[UPLOAD_RESOURCE.CATEGORY],
+];
+
+export const canActorDeleteAsset = (actor, publicId) => {
+  if (!publicId || publicId.includes('..')) return false;
+  if (!publicId.startsWith(`${UPLOAD_ROOT_FOLDER}/`)) return false;
+  if (actor?.role === ROLES.SUPER_ADMIN) return true;
+
+  const branchId = actor?.branch?.toString();
+  if (!branchId) return false;
+
+  const ownBranch = Object.values(UPLOAD_FOLDERS).some((base) =>
+    publicId.startsWith(`${base}/${branchId}/`),
+  );
+  if (ownBranch) return true;
+
+  if (actor.role === ROLES.BRANCH_ADMIN) {
+    return SHARED_CATALOG_FOLDERS.some((base) => publicId.startsWith(`${base}/global/`));
+  }
+  return false;
+};
+
+export const removeUploadedAssets = async (items = [], actor = null) => {
   assertReady();
 
   if (!items.length) {
     throw new AppError('No assets specified for deletion', 400);
   }
 
-  return deleteAssets(items);
+  const allowed = [];
+  const denied = [];
+  for (const item of items) {
+    const publicId = normalizePublicId(item.publicId || item.url);
+    if (canActorDeleteAsset(actor, publicId)) allowed.push({ ...item, publicId });
+    else denied.push({ publicId: publicId || item.publicId || item.url, error: 'Not permitted to delete this file' });
+  }
+
+  if (!allowed.length) {
+    if (denied.length) throw new AppError('You do not have permission to delete these files', 403);
+    return { deleted: [], failed: [] };
+  }
+
+  const result = await deleteAssets(allowed);
+  return { ...result, failed: [...(result.failed || []), ...denied] };
 };

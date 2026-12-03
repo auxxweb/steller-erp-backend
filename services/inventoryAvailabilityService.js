@@ -15,8 +15,11 @@ import {
   validateProductAvailability,
   findProductScheduleConflicts,
   buildScheduleConflictMessage,
+  findPrebookHoldsForProduct,
+  collectPrebookHolds,
 } from '../utils/rentalAvailability.js';
 import { validateComboAvailability } from '../utils/comboAvailability.js';
+import AppError from '../utils/AppError.js';
 
 export {
   rangesOverlap,
@@ -79,6 +82,24 @@ export const findMaintenanceBlockedUnitIds = async ({
   return [...new Set(tickets.map((t) => t.productUnit?.toString()).filter(Boolean))];
 };
 
+export const PREBOOK_HELD_MESSAGE =
+  'All units of this product are held by pre-bookings for these dates.';
+
+/**
+ * Units of a product still free in the window after every overlapping booking's
+ * quantity (including pre-bookings that have no serial assigned yet).
+ */
+export const productCapacityInWindow = async ({ productId, startAt, endAt, excludeRentalId = null }) => {
+  const [rentableUnits, allocated] = await Promise.all([
+    ProductUnit.countDocuments({
+      product: productId,
+      status: { $nin: [...UNAVAILABLE_UNIT_STATUSES] },
+    }),
+    countAllocatedProductQuantity({ productId, startAt, endAt, excludeRentalId }),
+  ]);
+  return rentableUnits - allocated;
+};
+
 /**
  * Central availability check for a product in a booking window (network pool).
  * @param locationBranchId — optional: only count units physically at this branch
@@ -139,7 +160,22 @@ export const checkProductAvailability = async ({
       error = buildScheduleConflictMessage({ earliestFreeAt });
     }
 
-    const assignable = !permanentlyUnavailable && !busyInWindow && !inMaintenance;
+    let assignable = !permanentlyUnavailable && !busyInWindow && !inMaintenance;
+    let prebookHolds = [];
+
+    if (assignable) {
+      // The serial itself is free, but pre-bookings reserve quantity without a serial
+      // (assigned at pickup). Taking this unit must not leave those bookings short.
+      const capacity = await productCapacityInWindow({ productId, startAt, endAt, excludeRentalId });
+      if (capacity < 1) {
+        assignable = false;
+        prebookHolds = await findPrebookHoldsForProduct({ productId, startAt, endAt, excludeRentalId });
+        error = PREBOOK_HELD_MESSAGE;
+      }
+    } else if (busyInWindow) {
+      const holds = await findPrebookHoldsForProduct({ productId, startAt, endAt, excludeRentalId });
+      prebookHolds = holds.filter((h) => h.units.some((u) => u.id === unit._id.toString()));
+    }
 
     return {
       productId,
@@ -154,6 +190,7 @@ export const checkProductAvailability = async ({
       isAvailable: assignable && quantity <= 1,
       earliestFreeAt,
       error,
+      prebookHolds,
     };
   }
 
@@ -217,6 +254,10 @@ export const checkProductAvailability = async ({
     }
   }
 
+  const prebookHolds = isAvailable
+    ? []
+    : await findPrebookHoldsForProduct({ productId, startAt, endAt, excludeRentalId });
+
   return {
     ...base,
     assignableUnits,
@@ -225,6 +266,7 @@ export const checkProductAvailability = async ({
     isAvailable,
     earliestFreeAt,
     error,
+    prebookHolds,
   };
 };
 
@@ -272,6 +314,45 @@ export const checkBookingAvailability = async ({
     ),
   );
 
+  // The same product can appear on several lines (combo + extras, or split lines).
+  // Each line passing on its own is not enough — check the combined quantity too.
+  const qtyByProduct = new Map();
+  lines.forEach((line) => {
+    const key = String(line.product?._id || line.product);
+    qtyByProduct.set(key, (qtyByProduct.get(key) || 0) + (Number(line.quantity) || 1));
+  });
+  for (const [productId, totalQty] of qtyByProduct) {
+    const lineIdx = lines
+      .map((line, idx) => (String(line.product?._id || line.product) === productId ? idx : -1))
+      .filter((idx) => idx >= 0);
+    if (lineIdx.length < 2) continue;
+    if (lineIdx.some((idx) => !productResults[idx].isAvailable)) continue;
+
+    const combined = await checkProductAvailability({
+      branchId,
+      productId,
+      quantity: totalQty,
+      startAt,
+      endAt,
+      excludeRentalId,
+    });
+    if (!combined.isAvailable) {
+      const error =
+        combined.error ||
+        `Insufficient stock for selected dates (${combined.availableCount ?? 0} available, ${totalQty} needed across lines)`;
+      lineIdx.forEach((idx) => {
+        productResults[idx] = {
+          ...productResults[idx],
+          isAvailable: false,
+          availableCount: combined.availableCount,
+          requested: totalQty,
+          error,
+          prebookHolds: combined.prebookHolds || [],
+        };
+      });
+    }
+  }
+
   const allAvailable =
     productResults.every((r) => r.isAvailable) &&
     (!comboResult || comboResult.isAvailable);
@@ -281,5 +362,18 @@ export const checkBookingAvailability = async ({
     window: { startAt, endAt },
     products: productResults,
     combo: comboResult,
+    /** Pre-bookings blocking any unavailable line (empty when everything is available). */
+    prebookHolds: allAvailable ? [] : collectPrebookHolds(productResults),
   };
+};
+
+/**
+ * 409 error for an unavailable booking window, carrying the blocking pre-bookings
+ * so the client can offer to cancel them.
+ */
+export const availabilityConflictError = (message, availability) => {
+  const err = new AppError(message, 409);
+  const prebookHolds = availability?.prebookHolds || collectPrebookHolds(availability?.products);
+  if (prebookHolds.length) err.details = { prebookHolds };
+  return err;
 };

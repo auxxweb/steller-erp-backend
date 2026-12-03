@@ -30,6 +30,8 @@ import {
   computeLineAmounts,
   aggregateRentalAmounts,
   resolveUnitRate,
+  computeLateFee,
+  computeRentalBalanceDue,
 } from '../utils/rentalPricing.js';
 import { validateProductAvailability } from '../utils/rentalAvailability.js';
 import {
@@ -37,8 +39,11 @@ import {
   rentalItemHasUnit,
   toObjectIds,
 } from '../utils/rentalInventoryHelpers.js';
-import { checkBookingAvailability } from './inventoryAvailabilityService.js';
-import { assertCustomerCanBook } from './riskEngineService.js';
+import {
+  availabilityConflictError,
+  checkBookingAvailability,
+} from './inventoryAvailabilityService.js';
+import { assertCustomerCanBook, canOverrideCustomerBlock } from './riskEngineService.js';
 import { recalculateCustomerRisk } from './customerService.js';
 import {
   DEFAULT_RESERVATION_TTL_MINUTES,
@@ -61,6 +66,9 @@ import {
   rentalLineTaxRate,
 } from '../utils/gstPolicy.js';
 import { getOrganizationSettings } from './settingsService.js';
+
+/** Allow small clock differences between browser and server for "now" pickups. */
+const PAST_START_TOLERANCE_MS = 15 * 60 * 1000;
 
 const RENTAL_POPULATE = [
   { path: 'branch', select: 'name code' },
@@ -225,7 +233,7 @@ const buildRentalFilter = async (actor, query = {}) => {
 /**
  * Mark rentals overdue when:
  * - Gear is out (active/picked_up) past scheduled return, or
- * - Prebook is still reserved/confirmed past scheduled pickup or reservation hold.
+ * - Prebook is still reserved/confirmed past its scheduled pickup time.
  * Late pickup stays pickable — reservation expiry must not block pickup.
  */
 export const syncRentalOverdueStatus = async (rental) => {
@@ -246,12 +254,11 @@ export const syncRentalOverdueStatus = async (rental) => {
     [RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED].includes(rental.status) &&
     rental.rentalType === RENTAL_TYPE.PREBOOK
   ) {
+    // Late pickup = scheduled pickup time has passed. The short reservation hold
+    // (reservationExpiresAt) must not mark a future-dated prebook overdue.
     const pastScheduledStart =
       rental.scheduledStartAt && now > new Date(rental.scheduledStartAt);
-    const pastReservationHold =
-      rental.reservationExpiresAt &&
-      now > new Date(rental.reservationExpiresAt);
-    if (!pastScheduledStart && !pastReservationHold) return rental;
+    if (!pastScheduledStart) return rental;
 
     rental.status = RENTAL_STATUS.OVERDUE;
     await rental.save();
@@ -276,10 +283,7 @@ export const syncOverdueRentalsBulk = async () => {
     {
       status: { $in: [RENTAL_STATUS.RESERVED, RENTAL_STATUS.CONFIRMED] },
       rentalType: RENTAL_TYPE.PREBOOK,
-      $or: [
-        { scheduledStartAt: { $lt: now } },
-        { reservationExpiresAt: { $lt: now } },
-      ],
+      scheduledStartAt: { $lt: now },
     },
     { $set: { status: RENTAL_STATUS.OVERDUE } },
   );
@@ -585,7 +589,18 @@ export const listRentals = async (query, actor) => {
   const skip = (page - 1) * limit;
   await syncOverdueRentalsBulk();
   const filter = await buildRentalFilter(actor, query);
-  const sortField = query.sortBy || 'scheduledStartAt';
+  const SORTABLE_FIELDS = [
+    'scheduledStartAt',
+    'scheduledEndAt',
+    'createdAt',
+    'updatedAt',
+    'rentalNumber',
+    'status',
+    'pickedUpAt',
+    'returnedAt',
+    'amounts.total',
+  ];
+  const sortField = SORTABLE_FIELDS.includes(query.sortBy) ? query.sortBy : 'scheduledStartAt';
   const sortOrder = query.sortOrder === 'asc' ? 1 : -1;
 
   const [rentals, total] = await Promise.all([
@@ -624,13 +639,19 @@ export const createRental = async (payload, actor) => {
   const customer = await Customer.findById(payload.customer);
   if (!customer) throw new AppError('Customer not found', 404);
   await assertCustomerCanBook(payload.customer, {
-    allowOverride: Boolean(payload.riskOverride),
+    allowOverride: canOverrideCustomerBlock(actor, payload.riskOverride),
   });
 
   const { rentalType, startAt, endAt } = resolveRentalSchedule(payload);
   const requireSerialAssignment = rentalType === RENTAL_TYPE.DIRECT;
 
   if (endAt <= startAt) throw new AppError('End date must be after start date', 400);
+  if (
+    rentalType === RENTAL_TYPE.PREBOOK &&
+    startAt.getTime() < Date.now() - PAST_START_TOLERANCE_MS
+  ) {
+    throw new AppError('Pickup time for a pre-booking cannot be in the past', 400);
+  }
 
   const availability = await checkAvailability(
     {
@@ -645,14 +666,20 @@ export const createRental = async (payload, actor) => {
 
   if (!availability.available) {
     const blocked = (availability.products || []).filter((p) => !p.isAvailable);
-    const detail = blocked
-      .map((p) => p.error || `product ${p.productId} (${p.availableCount ?? 0} available, ${p.requested ?? 1} needed)`)
-      .join('; ');
-    throw new AppError(
+    const detail = [
+      ...new Set(
+        blocked.map(
+          (p) =>
+            p.error ||
+            `product ${p.productId} (${p.availableCount ?? 0} available, ${p.requested ?? 1} needed)`,
+        ),
+      ),
+    ].join('; ');
+    throw availabilityConflictError(
       detail
         ? `One or more products are not available: ${detail}`
         : 'One or more products are not available for the selected dates',
-      409,
+      availability,
     );
   }
 
@@ -823,7 +850,7 @@ export const reserveRental = async (id, actor, { ttlMinutes } = {}) => {
   );
 
   if (!availability.available) {
-    throw new AppError('Products no longer available for this window', 409);
+    throw availabilityConflictError('Products no longer available for this window', availability);
   }
 
   return runWithTransaction(async (session) => {
@@ -1026,20 +1053,29 @@ export const returnRental = async (id, actor, payload = {}) => {
         ? new Date(payload.actualEndAt)
         : new Date();
 
-      if (new Date() > new Date(rental.scheduledEndAt)) {
-        const daysLate = Math.ceil(
-          (Date.now() - new Date(rental.scheduledEndAt).getTime()) / (24 * 60 * 60 * 1000),
-        );
-        const lateFee = daysLate * (rental.amounts?.lateFeePerDay || 0);
-        if (lateFee > 0) {
-          rental.amounts = { ...rental.amounts, lateFee };
-        }
+      const branchDoc = await Branch.findById(branchRefIdString(rental.branch))
+        .select('settings.defaultRentalGraceHours')
+        .lean();
+      const lateFee = computeLateFee({
+        items: freshItems,
+        scheduledEndAt: rental.scheduledEndAt,
+        graceHours: branchDoc?.settings?.defaultRentalGraceHours ?? 0,
+      });
+      if (lateFee > 0) {
+        rental.amounts = { ...rental.amounts, lateFee };
       }
     }
 
     if (payload.damageFee != null) {
-      rental.amounts = { ...rental.amounts, damageFee: Number(payload.damageFee) };
+      rental.amounts = {
+        ...rental.amounts,
+        damageFee: Math.max(0, Number(payload.damageFee) || 0),
+      };
     }
+    rental.amounts = {
+      ...rental.amounts,
+      balanceDue: computeRentalBalanceDue(rental.amounts),
+    };
 
     rental.returnNotes = returnNotes;
     rental.returnedBy = actor._id;
@@ -1191,10 +1227,10 @@ export const extendRental = async (id, actor, payload = {}) => {
 
   if (!availability.available) {
     const blocked = (availability.products || []).filter((p) => !p.isAvailable);
-    throw new AppError(
-      blocked.map((p) => p.error).filter(Boolean).join('; ') ||
+    throw availabilityConflictError(
+      [...new Set(blocked.map((p) => p.error).filter(Boolean))].join('; ') ||
         'Inventory is not available through the new end date',
-      409,
+      availability,
     );
   }
 
@@ -1286,10 +1322,10 @@ export const replacePickupItems = async (id, actor, payload = {}) => {
   );
   if (!availability.available) {
     const blocked = (availability.products || []).filter((p) => !p.isAvailable);
-    throw new AppError(
-      blocked.map((p) => p.error).filter(Boolean).join('; ') ||
+    throw availabilityConflictError(
+      [...new Set(blocked.map((p) => p.error).filter(Boolean))].join('; ') ||
         'One or more products are not available',
-      409,
+      availability,
     );
   }
 

@@ -125,7 +125,11 @@ userSchema.virtual('branchId').get(function branchIdAlias() {
 userSchema.pre('save', async function hashPasswordOnSave() {
   if (!this.isModified('password')) return;
   const plain = String(this.password);
-  this.passwordVault = encryptPasswordVault(plain);
+  // Passwords chosen by the user themselves (change/reset password) stay private:
+  // only admin-issued passwords are kept in the admin-viewable vault.
+  this.passwordVault = this.$locals?.userChosenPassword
+    ? undefined
+    : encryptPasswordVault(plain);
   this.password = await hashPassword(plain);
 });
 

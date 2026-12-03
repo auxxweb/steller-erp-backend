@@ -8,7 +8,8 @@ import {
   RENTAL_BLOCKING_STATUSES,
   RENTAL_ITEM_BLOCKING_STATUSES,
 } from './rentalConstants.js';
-import { findBusyUnitIds } from './rentalAvailability.js';
+import { findBusyUnitIds, findPrebookHoldsForProduct } from './rentalAvailability.js';
+import { productCapacityInWindow } from '../services/inventoryAvailabilityService.js';
 
 export const PERMANENTLY_UNAVAILABLE_UNIT_STATUSES = [
   PRODUCT_UNIT_STATUS.MAINTENANCE,
@@ -113,9 +114,14 @@ export const isUnitAssignableInWindow = async (
   return holding.length === 0;
 };
 
+/**
+ * @param cache — optional Map shared across units of one request (same product/window)
+ *   so capacity and hold lookups run once per product, not once per unit.
+ */
 export const annotateUnitJson = async (
   unit,
   { startAt = null, endAt = null, excludeRentalId = null } = {},
+  cache = new Map(),
 ) => {
   if (!unit) return null;
   await repairStaleUnitStatus(unit, { excludeRentalId });
@@ -125,6 +131,45 @@ export const annotateUnitJson = async (
     endAt,
     excludeRentalId,
   });
+  json.heldByPrebook = false;
+  json.prebookHolds = [];
+
+  if (!startAt || !endAt || PERMANENTLY_UNAVAILABLE_UNIT_STATUSES.includes(unit.status)) {
+    return json;
+  }
+
+  const productId = idOf(unit.product);
+  const holdsFor = async () => {
+    const key = `holds:${productId}`;
+    if (!cache.has(key)) {
+      cache.set(
+        key,
+        await findPrebookHoldsForProduct({ productId, startAt, endAt, excludeRentalId }),
+      );
+    }
+    return cache.get(key);
+  };
+
+  if (json.assignable) {
+    // Serial is free, but pre-bookings without serials may already need every unit.
+    const capKey = `capacity:${productId}`;
+    if (!cache.has(capKey)) {
+      cache.set(
+        capKey,
+        await productCapacityInWindow({ productId, startAt, endAt, excludeRentalId }),
+      );
+    }
+    if (cache.get(capKey) < 1) {
+      json.assignable = false;
+      json.heldByPrebook = true;
+      json.prebookHolds = await holdsFor();
+    }
+  } else {
+    const holds = await holdsFor();
+    json.prebookHolds = holds.filter((h) => h.units.some((u) => u.id === unit._id.toString()));
+    json.heldByPrebook = json.prebookHolds.length > 0;
+  }
+
   return json;
 };
 

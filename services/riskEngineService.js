@@ -7,6 +7,7 @@ import {
   RENTAL_STATUS,
   INVOICE_STATUS,
   RISK_LEVEL,
+  ROLES,
 } from '../models/constants/enums.js';
 import AppError from '../utils/AppError.js';
 import { computeRiskScore } from '../utils/riskScore.js';
@@ -71,6 +72,10 @@ export const analyzeCustomerRisk = async (customerId) => {
           : [],
   };
 };
+
+/** Only admins may override a blocked customer at booking time. */
+export const canOverrideCustomerBlock = (actor, requested) =>
+  Boolean(requested) && [ROLES.SUPER_ADMIN, ROLES.BRANCH_ADMIN].includes(actor?.role);
 
 export const assertCustomerCanBook = async (customerId, { allowOverride = false } = {}) => {
   const analysis = await analyzeCustomerRisk(customerId);

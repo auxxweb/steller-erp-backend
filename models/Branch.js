@@ -38,6 +38,16 @@ const branchSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    /**
+     * Optional attendance punch location for this branch. When set (and geo-fencing is
+     * enabled in organisation settings) it overrides the organisation-wide location.
+     */
+    attendanceLocation: {
+      latitude: { type: Number, min: -90, max: 90, default: null },
+      longitude: { type: Number, min: -180, max: 180, default: null },
+      radiusMeters: { type: Number, min: 10, max: 50000, default: null },
+      locationLabel: { type: String, trim: true, maxlength: 200 },
+    },
     timezone: { type: String, default: 'Asia/Kolkata', trim: true },
     currency: { type: String, default: 'INR', uppercase: true, maxlength: 3 },
     settings: {
@@ -77,6 +87,7 @@ branchSchema.methods.toPublicJSON = function toPublicJSON() {
     address: this.address,
     status: this.status,
     manager: managerData,
+    attendanceLocation: this.attendanceLocation,
     timezone: this.timezone,
     currency: this.currency,
     settings: this.settings,

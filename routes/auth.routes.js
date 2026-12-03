@@ -15,6 +15,7 @@ import {
 } from '../controllers/authController.js';
 import { protect, authorize, optionalAuth } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
+import { ipRateLimit, loginFailureLimit } from '../middleware/rateLimit.js';
 import {
   validateRegister,
   validateLogin,
@@ -29,11 +30,18 @@ import { ROLES } from '../models/constants/enums.js';
 
 const router = Router();
 
+const authIpLimit = ipRateLimit({ max: 100, message: 'Too many authentication requests.' });
+
 // Public
-router.post('/login', validateBody(validateLogin), login);
+router.post('/login', authIpLimit, loginFailureLimit(), validateBody(validateLogin), login);
 router.post('/refresh', validateBody(validateRefreshToken), refresh);
-router.post('/forgot-password', validateBody(validateForgotPassword), forgotPassword);
-router.post('/reset-password', validateBody(validateResetPassword), resetPassword);
+router.post(
+  '/forgot-password',
+  ipRateLimit({ max: 10, message: 'Too many password reset requests.' }),
+  validateBody(validateForgotPassword),
+  forgotPassword,
+);
+router.post('/reset-password', authIpLimit, validateBody(validateResetPassword), resetPassword);
 
 // Register — bootstrap first super_admin OR admin-only (optional auth)
 router.post('/register', optionalAuth, validateBody(validateRegister), register);

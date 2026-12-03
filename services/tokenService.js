@@ -5,6 +5,9 @@ import { signRefreshToken } from '../utils/jwt.js';
 import env from '../config/env.js';
 import AppError from '../utils/AppError.js';
 
+/** Window in which re-use of a just-rotated refresh token is treated as a multi-tab race. */
+const ROTATION_GRACE_MS = 30 * 1000;
+
 const parseExpiryMs = () => {
   const match = String(env.jwtRefreshExpiresIn).match(/^(\d+)([dhms])$/);
   if (!match) return 7 * 24 * 60 * 60 * 1000;
@@ -49,7 +52,17 @@ export const rotateRefreshToken = async (refreshTokenJwt, meta = {}) => {
     throw new AppError('Invalid refresh token', 401);
   }
 
+  const isRecentRotation = (doc) =>
+    doc.revokedAt &&
+    doc.replacedByToken &&
+    Date.now() - new Date(doc.revokedAt).getTime() < ROTATION_GRACE_MS;
+
   if (!stored.isValid()) {
+    // Another tab/device of the same browser refreshed moments ago with this token.
+    // Not a theft signal — reject without killing every session.
+    if (isRecentRotation(stored)) {
+      throw new AppError('Session was refreshed in another tab', 401);
+    }
     await RefreshToken.updateMany(
       { user: stored.user, revokedAt: null },
       { revokedAt: new Date() },
@@ -65,8 +78,15 @@ export const rotateRefreshToken = async (refreshTokenJwt, meta = {}) => {
     throw new AppError('Invalid refresh token', 401);
   }
 
-  stored.revokedAt = new Date();
-  await stored.save();
+  // Atomically claim the token so two concurrent refreshes cannot both succeed.
+  const claimed = await RefreshToken.findOneAndUpdate(
+    { _id: stored._id, revokedAt: null },
+    { $set: { revokedAt: new Date(), replacedByToken: 'pending' } },
+    { returnDocument: 'after' },
+  );
+  if (!claimed) {
+    throw new AppError('Session was refreshed in another tab', 401);
+  }
 
   const user = await User.findById(decoded.id);
 
@@ -75,8 +95,10 @@ export const rotateRefreshToken = async (refreshTokenJwt, meta = {}) => {
   }
 
   const issued = await createRefreshToken(user, meta);
-  stored.replacedByToken = issued.documentId.toString();
-  await stored.save();
+  await RefreshToken.updateOne(
+    { _id: stored._id },
+    { $set: { replacedByToken: issued.documentId.toString() } },
+  );
 
   return { user, refreshToken: issued.refreshToken };
 };

@@ -7,6 +7,8 @@ import { hashToken, compareToken, validatePasswordStrength } from '../utils/pass
 import { generateSecureToken } from '../utils/token.js';
 import env from '../config/env.js';
 import * as tokenService from './tokenService.js';
+import { assertBranchAdminCanManage } from '../utils/staffAccess.js';
+import { sendPasswordResetEmail } from './mailService.js';
 
 const formatUser = (user) => user.toSafeJSON();
 
@@ -144,6 +146,8 @@ export const registerUser = async (payload, creator = null) => {
     createdBy: creator?._id,
   });
 
+  // Admin-created accounts: return the user only — do not open a session for them.
+  if (creator) return { user: formatUser(user) };
   return buildAuthResponse(user);
 };
 
@@ -241,8 +245,19 @@ export const forgotPassword = async (email) => {
 
   const resetUrl = `${env.appUrl}/reset-password?token=${resetTokenJwt}`;
 
+  const sent = await sendPasswordResetEmail({
+    to: user.email,
+    name: user.name,
+    resetUrl,
+    expiresMinutes: Math.round(env.passwordResetExpiresMs / 60000),
+  });
+
   if (env.nodeEnv === 'development') {
     console.log('[auth] Password reset link:', resetUrl);
+  } else if (!sent) {
+    console.warn(
+      `[auth] Password reset requested for ${user.email} but no email was sent — configure SMTP_HOST.`,
+    );
   }
 
   return {
@@ -282,6 +297,7 @@ export const resetPassword = async ({ token, password }) => {
   }
 
   user.password = password;
+  user.$locals.userChosenPassword = true;
   user.passwordResetToken = undefined;
   user.passwordResetExpires = undefined;
   await user.save();
@@ -311,6 +327,7 @@ export const changePassword = async (userId, { currentPassword, newPassword }) =
   }
 
   user.password = newPassword;
+  user.$locals.userChosenPassword = true;
   await user.save();
   await tokenService.revokeAllUserTokens(user._id);
 
@@ -356,6 +373,7 @@ export const updateAccountStatus = async (userId, status, actor) => {
   ) {
     throw new AppError('Cannot modify users outside your branch', 403);
   }
+  assertBranchAdminCanManage(actor, user);
 
   user.status = status;
   await user.save();

@@ -4,8 +4,12 @@ import ProductUnit from '../models/ProductUnit.js';
 import mongoose from 'mongoose';
 import {
   PRODUCT_UNIT_STATUS,
+  RENTAL_STATUS,
+  RENTAL_TYPE,
 } from '../models/constants/enums.js';
+import Product from '../models/Product.js';
 import {
+  OUT_ON_RENT_STATUSES,
   RENTAL_BLOCKING_STATUSES,
   RENTAL_ITEM_BLOCKING_STATUSES,
 } from './rentalConstants.js';
@@ -33,7 +37,16 @@ export const findOverlappingRentalIds = async ({
   const filter = {
     status: { $in: RENTAL_BLOCKING_STATUSES },
     scheduledStartAt: { $lt: new Date(endAt) },
-    scheduledEndAt: { $gt: new Date(startAt) },
+    $or: [
+      { scheduledEndAt: { $gt: new Date(startAt) } },
+      // Gear already handed over and not yet back (e.g. overdue return) keeps
+      // blocking its units past the scheduled end until it is actually returned.
+      {
+        status: { $in: OUT_ON_RENT_STATUSES },
+        scheduledEndAt: { $lt: new Date() },
+        $or: [{ actualStartAt: { $ne: null } }, { pickedUpAt: { $ne: null } }],
+      },
+    ],
   };
 
   if (excludeRentalId) {
@@ -217,6 +230,9 @@ export const findProductScheduleConflicts = async ({
 export const buildScheduleConflictMessage = ({ earliestFreeAt, productName = null } = {}) => {
   const when = formatConflictDate(earliestFreeAt);
   const subject = productName ? `"${productName}"` : 'This product';
+  if (earliestFreeAt && new Date(earliestFreeAt).getTime() <= Date.now()) {
+    return `${subject} is still out on an overdue rental and has not been returned yet.`;
+  }
   if (when) {
     return `${subject} is already rented until ${when}. Set pickup time after the return time.`;
   }
@@ -283,4 +299,112 @@ export const validateProductAvailability = async ({
     earliestFreeAt,
     error,
   };
+};
+
+
+/** Prebook statuses that can hold stock before pickup (and can still be cancelled). */
+export const PREBOOK_HOLD_STATUSES = [
+  RENTAL_STATUS.RESERVED,
+  RENTAL_STATUS.CONFIRMED,
+  RENTAL_STATUS.OVERDUE,
+];
+
+const toProductObjectId = (productId) =>
+  mongoose.Types.ObjectId.isValid(String(productId))
+    ? new mongoose.Types.ObjectId(String(productId))
+    : productId;
+
+/**
+ * Pre-bookings (not yet picked up) that hold quantity or serials of a product in
+ * the booking window. Used to show the user which bookings block stock, so a
+ * no-show prebook can be cancelled and its hold released.
+ */
+export const findPrebookHoldsForProduct = async ({
+  productId,
+  startAt,
+  endAt,
+  excludeRentalId = null,
+}) => {
+  if (!productId || !startAt || !endAt) return [];
+
+  const rentalIds = await findOverlappingRentalIds({ startAt, endAt, excludeRentalId });
+  if (!rentalIds.length) return [];
+
+  const productOid = toProductObjectId(productId);
+  const items = await RentalItem.find({
+    rental: { $in: rentalIds },
+    product: productOid,
+    status: { $in: RENTAL_ITEM_BLOCKING_STATUSES },
+  })
+    .select('rental quantity productUnit')
+    .populate('productUnit', 'serialNumber uniqueCode')
+    .lean();
+  if (!items.length) return [];
+
+  const holdingRentalIds = [...new Set(items.map((i) => i.rental.toString()))];
+  const [rentals, product] = await Promise.all([
+    Rental.find({
+      _id: { $in: holdingRentalIds },
+      rentalType: RENTAL_TYPE.PREBOOK,
+      status: { $in: PREBOOK_HOLD_STATUSES },
+      actualStartAt: null,
+      pickedUpAt: null,
+    })
+      .select('rentalNumber status scheduledStartAt scheduledEndAt reservationExpiresAt branch customer createdAt')
+      .populate('customer', 'name phone')
+      .populate('branch', 'name code')
+      .lean(),
+    Product.findById(productOid).select('name sku').lean(),
+  ]);
+
+  const now = Date.now();
+  return rentals
+    .map((r) => {
+      const rentalItems = items.filter((i) => i.rental.toString() === r._id.toString());
+      const units = rentalItems
+        .filter((i) => i.productUnit)
+        .map((i) => ({
+          id: i.productUnit._id.toString(),
+          serialNumber: i.productUnit.serialNumber,
+          uniqueCode: i.productUnit.uniqueCode || null,
+        }));
+      return {
+        rentalId: r._id.toString(),
+        rentalNumber: r.rentalNumber,
+        status: r.status,
+        scheduledStartAt: r.scheduledStartAt,
+        scheduledEndAt: r.scheduledEndAt,
+        createdAt: r.createdAt,
+        /** Pickup time has passed and the customer has not collected the gear. */
+        isNoShow: r.status === RENTAL_STATUS.OVERDUE || new Date(r.scheduledStartAt).getTime() < now,
+        branch: r.branch
+          ? { id: r.branch._id.toString(), name: r.branch.name, code: r.branch.code }
+          : null,
+        customer: r.customer
+          ? { id: r.customer._id.toString(), name: r.customer.name, phone: r.customer.phone }
+          : null,
+        product: product
+          ? { id: product._id.toString(), name: product.name, sku: product.sku }
+          : { id: String(productId) },
+        quantity: rentalItems.reduce((sum, i) => sum + (i.quantity || 1), 0),
+        units,
+      };
+    })
+    .sort(
+      (a, b) =>
+        Number(b.isNoShow) - Number(a.isNoShow) ||
+        new Date(a.scheduledStartAt) - new Date(b.scheduledStartAt),
+    );
+};
+
+/** Merge hold lists from several availability results (one entry per prebook + product). */
+export const collectPrebookHolds = (results = []) => {
+  const seen = new Map();
+  results.forEach((r) => {
+    (r?.prebookHolds || []).forEach((h) => {
+      const key = `${h.rentalId}:${h.product?.id}`;
+      if (!seen.has(key)) seen.set(key, h);
+    });
+  });
+  return [...seen.values()];
 };

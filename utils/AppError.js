@@ -5,6 +5,8 @@ class AppError extends Error {
     this.status = `${statusCode}`.startsWith('4') ? 'fail' : 'error';
     this.isOperational = true;
     this.errors = errors;
+    /** Optional structured data for the client (e.g. prebookHolds on availability conflicts). */
+    this.details = null;
     Error.captureStackTrace(this, this.constructor);
   }
 }

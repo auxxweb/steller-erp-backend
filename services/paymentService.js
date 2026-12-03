@@ -4,9 +4,10 @@ import Rental from '../models/Rental.js';
 import {
   PAYMENT_STATUS,
   PAYMENT_METHOD,
-  INVOICE_STATUS,
+  INVOICE_PAYMENT_TYPE,
   ROLES,
 } from '../models/constants/enums.js';
+import { recordInvoicePayment } from './invoiceService.js';
 import AppError from '../utils/AppError.js';
 import { generateDocumentNumber } from '../utils/documentNumber.js';
 import { recordAudit } from './auditService.js';
@@ -75,6 +76,51 @@ export const recordPayment = async (payload, actor) => {
     throw new AppError('Branch access denied', 403);
   }
 
+  const method = payload.method || PAYMENT_METHOD.CASH;
+  if (!Object.values(PAYMENT_METHOD).includes(method)) {
+    throw new AppError('Invalid payment method', 400);
+  }
+
+  if (invoice) {
+    // Invoice is the source of truth for billing: record through the invoice so the
+    // amount is validated against balance due and survives invoice reconciliation.
+    await recordInvoicePayment(invoice._id, actor, {
+      amount,
+      method: method === PAYMENT_METHOD.CASH ? INVOICE_PAYMENT_TYPE.CASH : INVOICE_PAYMENT_TYPE.ONLINE,
+      paidAt: payload.paidAt,
+      notes: payload.notes,
+    });
+
+    const paymentNumber = await generateDocumentNumber(Payment, 'paymentNumber', 'PAY');
+    return Payment.create({
+      paymentNumber,
+      branch: branchId,
+      customer: customerId,
+      invoice: invoice._id,
+      rental: rental?._id || null,
+      amount,
+      method,
+      status: PAYMENT_STATUS.COMPLETED,
+      transactionRef: payload.transactionRef?.trim(),
+      paidAt: payload.paidAt || new Date(),
+      receivedBy: actor._id,
+      notes: payload.notes?.trim(),
+    });
+  }
+
+  // Rental without an invoice yet (e.g. advance top-up before return).
+  const rentalBalance = Math.max(
+    0,
+    (rental.amounts?.total || 0) +
+      (rental.amounts?.lateFee || 0) +
+      (rental.amounts?.damageFee || 0) -
+      (rental.amounts?.deposit || 0) -
+      (rental.amounts?.amountPaid || 0),
+  );
+  if (amount > rentalBalance + 0.01) {
+    throw new AppError(`Payment exceeds balance due (₹${rentalBalance})`, 400);
+  }
+
   return runWorkflowTransaction(async (session) => {
     const opts = session ? { session } : {};
     const paymentNumber = await generateDocumentNumber(Payment, 'paymentNumber', 'PAY');
@@ -85,10 +131,10 @@ export const recordPayment = async (payload, actor) => {
           paymentNumber,
           branch: branchId,
           customer: customerId,
-          invoice: invoice?._id || null,
-          rental: rental?._id || null,
+          invoice: null,
+          rental: rental._id,
           amount,
-          method: payload.method || PAYMENT_METHOD.CASH,
+          method,
           status: PAYMENT_STATUS.COMPLETED,
           transactionRef: payload.transactionRef?.trim(),
           paidAt: payload.paidAt || new Date(),
@@ -99,30 +145,13 @@ export const recordPayment = async (payload, actor) => {
       opts,
     );
 
-    if (invoice) {
-      const paid = (invoice.amounts?.amountPaid || 0) + amount;
-      const balance = Math.max(0, (invoice.amounts?.total || 0) - paid);
-      invoice.amounts = { ...invoice.amounts, amountPaid: paid, balanceDue: balance };
-      invoice.status =
-        balance <= 0
-          ? INVOICE_STATUS.PAID
-          : paid > 0
-            ? INVOICE_STATUS.PARTIALLY_PAID
-            : invoice.status;
-      if (balance <= 0) invoice.paidAt = new Date();
-      await invoice.save(opts);
-    }
-
-    if (rental) {
-      const paid = (rental.amounts?.amountPaid || 0) + amount;
-      const total = rental.amounts?.total || 0;
-      rental.amounts = {
-        ...rental.amounts,
-        amountPaid: paid,
-        balanceDue: Math.max(0, total - paid - (rental.amounts?.deposit || 0)),
-      };
-      await rental.save(opts);
-    }
+    const paid = (rental.amounts?.amountPaid || 0) + amount;
+    rental.amounts = {
+      ...rental.amounts,
+      amountPaid: paid,
+      balanceDue: Math.max(0, rentalBalance - amount),
+    };
+    await rental.save(opts);
 
     return payment;
   });

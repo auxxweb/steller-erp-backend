@@ -12,6 +12,14 @@ dotenv.config();
 
 const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD || '123456';
 
+if (process.env.NODE_ENV === 'production' && !process.env.SEED_DEMO_PASSWORD) {
+  console.error(
+    '[seed] Refusing to create demo accounts with the default password in production. ' +
+      'Set SEED_DEMO_PASSWORD to a strong password first.',
+  );
+  process.exit(1);
+}
+
 const BRANCHES = [
   {
     code: 'MUM',

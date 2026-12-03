@@ -20,6 +20,33 @@ const validateAddress = (address, errors, required = false) => {
   }
 };
 
+const isBlank = (v) => v === null || v === undefined || v === '';
+
+/** Optional punch location: both coordinates or neither. */
+const validateAttendanceLocation = (loc, errors) => {
+  if (loc === undefined || loc === null) return;
+  if (typeof loc !== 'object') {
+    errors.push('attendanceLocation must be an object');
+    return;
+  }
+  const hasLat = !isBlank(loc.latitude);
+  const hasLng = !isBlank(loc.longitude);
+  if (hasLat !== hasLng) {
+    errors.push('Punch location needs both latitude and longitude');
+    return;
+  }
+  if (hasLat) {
+    const lat = Number(loc.latitude);
+    const lng = Number(loc.longitude);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) errors.push('Latitude must be between -90 and 90');
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) errors.push('Longitude must be between -180 and 180');
+  }
+  if (!isBlank(loc.radiusMeters)) {
+    const r = Number(loc.radiusMeters);
+    if (!Number.isFinite(r) || r < 10 || r > 50000) errors.push('Punch radius must be between 10 and 50000 metres');
+  }
+};
+
 export const validateCreateBranch = (body) => {
   const errors = [];
 
@@ -47,6 +74,7 @@ export const validateCreateBranch = (body) => {
   }
 
   validateAddress(body.address, errors, true);
+  validateAttendanceLocation(body.attendanceLocation, errors);
 
   return errors;
 };
@@ -81,6 +109,8 @@ export const validateUpdateBranch = (body) => {
   if (body.address !== undefined) {
     validateAddress(body.address, errors, false);
   }
+
+  validateAttendanceLocation(body.attendanceLocation, errors);
 
   return errors;
 };

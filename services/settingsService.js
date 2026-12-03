@@ -100,15 +100,30 @@ const normalizeOrganizationSettings = (settings) => ({
   attendance: normalizeAttendanceSettings(settings),
 });
 
-export const getAttendanceGeoFenceConfig = async () => {
+/**
+ * Geo-fence for a branch: organisation switch + location, overridden by the branch's
+ * own punch location when one is configured (multi-branch organisations).
+ */
+export const getAttendanceGeoFenceConfig = async (branchId = null) => {
   const organization = await getOrganizationSettings();
-  return organization.attendance;
+  const base = organization.attendance;
+  if (!base.geoFenceEnabled || !branchId) return base;
+
+  const branch = await Branch.findById(branchId).select('attendanceLocation name').lean();
+  const loc = branch?.attendanceLocation;
+  if (!Number.isFinite(loc?.latitude) || !Number.isFinite(loc?.longitude)) return base;
+
+  return {
+    ...base,
+    latitude: loc.latitude,
+    longitude: loc.longitude,
+    radiusMeters: Number.isFinite(loc.radiusMeters) ? loc.radiusMeters : base.radiusMeters,
+    locationLabel: loc.locationLabel || branch.name || base.locationLabel,
+  };
 };
 
-export const getPublicAttendanceGeoFence = async () => {
-  const organization = await getOrganizationSettings();
-  return publicAttendanceSettings(organization.attendance);
-};
+export const getPublicAttendanceGeoFence = async (branchId = null) =>
+  publicAttendanceSettings(await getAttendanceGeoFenceConfig(branchId));
 
 export const getOrganizationSettings = async () => {
   const now = Date.now();
@@ -187,6 +202,7 @@ export const getWorkspaceSettings = async (actor) => {
     if (!actor.branch) throw new AppError('No branch assigned to your account', 403);
     const branch = await getMyBranch(actor);
     result.branch = branch.toPublicJSON();
+    result.attendance = await getPublicAttendanceGeoFence(actor.branch);
     if (actor.role === ROLES.BRANCH_ADMIN) {
       result.features.branchSettings = true;
     }

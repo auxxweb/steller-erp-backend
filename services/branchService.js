@@ -27,6 +27,28 @@ const mergeSystemBranchExclude = (filter) => {
 
 const MANAGER_POPULATE = { path: 'manager', select: 'name email role status' };
 
+const toNumberOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** Branch punch location; empty lat/lng clears it (organisation location applies). */
+const normalizeAttendanceLocation = (input) => {
+  const latitude = toNumberOrNull(input?.latitude);
+  const longitude = toNumberOrNull(input?.longitude);
+  if (latitude === null || longitude === null) {
+    return { latitude: null, longitude: null, radiusMeters: null, locationLabel: '' };
+  }
+  const radius = toNumberOrNull(input?.radiusMeters);
+  return {
+    latitude,
+    longitude,
+    radiusMeters: radius === null ? null : Math.min(50000, Math.max(10, Math.round(radius))),
+    locationLabel: String(input?.locationLabel || '').trim(),
+  };
+};
+
 const formatBranch = (doc) => doc.toPublicJSON();
 
 export const getBranchStats = async () => {
@@ -159,6 +181,9 @@ export const createBranch = async (payload, actor) => {
     address: payload.address,
     status: payload.status || BRANCH_STATUS.ACTIVE,
     manager: payload.manager || null,
+    ...(payload.attendanceLocation !== undefined
+      ? { attendanceLocation: normalizeAttendanceLocation(payload.attendanceLocation) }
+      : {}),
     createdBy: actor._id,
   });
 
@@ -184,6 +209,9 @@ export const updateBranch = async (id, payload, actor) => {
   if (payload.phone !== undefined) branch.phone = payload.phone?.trim();
   if (payload.address !== undefined) branch.address = payload.address;
   if (payload.status !== undefined) branch.status = payload.status;
+  if (payload.attendanceLocation !== undefined) {
+    branch.attendanceLocation = normalizeAttendanceLocation(payload.attendanceLocation);
+  }
 
   if (payload.manager !== undefined) {
     if (payload.manager) {

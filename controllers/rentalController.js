@@ -78,7 +78,7 @@ export const confirm = asyncHandler(async (req, res) => {
 });
 
 export const timeline = asyncHandler(async (req, res) => {
-  const entries = await rentalWorkflow.getRentalWorkflowTimeline(req.params.id);
+  const entries = await rentalWorkflow.getRentalWorkflowTimeline(req.params.id, req.user);
   res.status(200).json({ success: true, data: { timeline: entries } });
 });
 
